@@ -5,7 +5,8 @@ export const DEFAULT_UNSLOP_SETTINGS: UnslopSettings = {
   hideClickbait: true,
   hideRegionBlocked: false,
   focusMode: false,
-  pauseHistory: false
+  pauseHistory: false,
+  longFormOnly: false
 };
 
 const SLOP_PHRASE_PATTERN =
@@ -54,13 +55,24 @@ export function filterVideos(
   videos: VideoItem[],
   settings: UnslopSettings,
   countryCode: string,
-  blockedChannelIds: Set<string>
+  blockedChannelIds: Set<string>,
+  options?: { bypassSlopFilters?: boolean }
 ): VideoItem[] {
   return videos.filter((video) => {
     if (blockedChannelIds.has(video.channelId)) return false;
-    if (settings.hideShorts && isLikelyShort(video)) return false;
-    if (settings.hideClickbait && isClickbaitOrSlopTitle(video.title)) return false;
-    if (settings.hideRegionBlocked && isRegionBlocked(video, countryCode)) return false;
+
+    if (settings.longFormOnly) {
+      if (video.liveBroadcastContent !== "live" && (video.durationSeconds ?? 0) < 1200) {
+        return false;
+      }
+    }
+
+    if (!options?.bypassSlopFilters) {
+      if (settings.hideShorts && isLikelyShort(video)) return false;
+      if (settings.hideClickbait && isClickbaitOrSlopTitle(video.title)) return false;
+      if (settings.hideRegionBlocked && isRegionBlocked(video, countryCode)) return false;
+    }
+
     return true;
   });
 }

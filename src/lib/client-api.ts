@@ -1,5 +1,3 @@
-import { getCustomApiKey } from "@/lib/storage";
-
 export class ClientApiError extends Error {
   status: number;
   code: string;
@@ -12,11 +10,7 @@ export class ClientApiError extends Error {
 }
 
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const customKey = getCustomApiKey();
   const headers = new Headers(init?.headers);
-  if (customKey) {
-    headers.set("x-yt-api-key", customKey);
-  }
   if (init?.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }

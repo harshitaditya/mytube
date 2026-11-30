@@ -12,7 +12,8 @@ export const DEFAULT_UNSLOP_SETTINGS: UnslopSettings = {
   hideClickbait: true,
   hideRegionBlocked: false,
   focusMode: false,
-  pauseHistory: false
+  pauseHistory: false,
+  longFormOnly: false
 };
 
 const KEYS = {
@@ -24,8 +25,7 @@ const KEYS = {
   blocked: "mytube:blocked_channels",
   interests: "mytube:interests",
   searchHistory: "mytube:search_history",
-  sidebarCollapsed: "mytube:sidebar_collapsed",
-  apiKey: "mytube:custom_api_key"
+  sidebarCollapsed: "mytube:sidebar_collapsed"
 } as const;
 
 export const STORAGE_EVENT = "mytube:storage";
@@ -190,20 +190,4 @@ export function getSidebarCollapsed(): boolean {
 
 export function saveSidebarCollapsed(collapsed: boolean): void {
   writeJson(KEYS.sidebarCollapsed, collapsed);
-}
-
-export function getCustomApiKey(): string {
-  if (typeof window === "undefined") return "";
-  return window.localStorage.getItem(KEYS.apiKey) ?? "";
-}
-
-export function saveCustomApiKey(apiKey: string): void {
-  if (typeof window === "undefined") return;
-  const trimmed = apiKey.trim();
-  if (trimmed) {
-    window.localStorage.setItem(KEYS.apiKey, trimmed);
-  } else {
-    window.localStorage.removeItem(KEYS.apiKey);
-  }
-  window.dispatchEvent(new Event(STORAGE_EVENT));
 }

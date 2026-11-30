@@ -16,6 +16,8 @@ export interface VideoItem {
   blockedRegions?: string[];
   allowedRegions?: string[];
   reasonLabel?: string;
+  rank?: number;
+  sourceCountry?: string;
 }
 
 export interface ChannelItem {
@@ -47,6 +49,7 @@ export interface UnslopSettings {
   hideRegionBlocked: boolean;
   focusMode: boolean;
   pauseHistory: boolean;
+  longFormOnly: boolean;
 }
 
 export interface RegionPreference {
@@ -84,4 +87,17 @@ export interface BlockedChannel {
   id: string;
   title: string;
   blockedAt: string;
+}
+
+export interface AiChapter {
+  time: string;
+  seconds: number;
+  label: string;
+}
+
+export interface AiVerdict {
+  rating: "Worth Watching" | "Mixed / Skimmable" | "Clickbait / Fluff";
+  deliversOnTitle: string;
+  pacingNote: string;
+  bestFor: string;
 }

@@ -9,13 +9,14 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        canvas: "#09090b",
-        surface: "#121216",
-        elevated: "#1a1a21",
-        border: "#23232c",
-        accent: "#ff2e4c",
-        ink: "#fafafa",
-        muted: "#9498a6"
+        canvas: "#0f0f0f",
+        surface: "#181818",
+        menu: "#212121",
+        elevated: "#272727",
+        border: "#303030",
+        accent: "#ff0033",
+        ink: "#f1f1f1",
+        muted: "#aaaaaa"
       }
     }
   },
