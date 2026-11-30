@@ -1,10 +1,15 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { formatDuration } from "@/lib/format";
 import { hydrateVideosByIds, resolveApiKey } from "@/lib/youtube-server";
 import type { AiChapter, AiVerdict } from "@/types/youtube";
 
-const VIDEO_INTERACTION_MODELS = ["gemini-3.8-flash", "gemini-4-hydrogen"] as const;
-const TEXT_MODELS = ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash"] as const;
+const MODEL_CHAIN = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
+  "gemini-3.7-flash",
+  "gemini-3.8-flash",
+  "gemini-4-neon"
+] as const;
 
 const aiCache = new Map<string, { expiresAt: number; data: unknown }>();
 
@@ -35,7 +40,7 @@ export function resolveGeminiKey(): string {
   return key;
 }
 
-function createGeminiClient(apiKey: string, timeoutMs = 12000): GoogleGenAI {
+function createGeminiClient(apiKey: string, timeoutMs = 15000): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     apiVersion: "v1beta",
@@ -133,16 +138,44 @@ function parseTimestampToSeconds(timeStr: string): number {
 async function callTextWithFallback(
   ai: GoogleGenAI,
   prompt: string,
-  timeoutMs = 10000
+  timeoutMs = 12000
 ): Promise<string> {
   let lastError: unknown = null;
-  for (const model of TEXT_MODELS) {
+  for (const model of MODEL_CHAIN) {
+    try {
+      const interaction = (await withTimeout(
+        ai.interactions.create(
+          {
+            model,
+            input: prompt,
+            generation_config: {
+              thinking_level: "low"
+            }
+          },
+          { timeout: timeoutMs, maxRetries: 0 }
+        ),
+        timeoutMs + 500,
+        `interactions.create(${model})`
+      )) as {
+        output_text?: string;
+        outputs?: Array<{ type?: string; text?: string }>;
+      };
+      const text = extractInteractionText(interaction);
+      if (text) return text;
+    } catch (err) {
+      lastError = err;
+      console.error(`[gemini] interactions text ${model} failed:`, describeError(err));
+    }
+
     try {
       const res = await withTimeout(
         ai.models.generateContent({
           model,
           contents: prompt,
-          config: { abortSignal: AbortSignal.timeout(timeoutMs) }
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            abortSignal: AbortSignal.timeout(timeoutMs)
+          }
         }),
         timeoutMs + 500,
         `generateContent(${model})`
@@ -151,7 +184,7 @@ async function callTextWithFallback(
       if (text) return text;
     } catch (err) {
       lastError = err;
-      console.error(`[gemini] text fallback ${model} failed:`, describeError(err));
+      console.error(`[gemini] generateContent text ${model} failed:`, describeError(err));
     }
   }
   throw new GeminiApiError(describeError(lastError) || "Gemini request failed.", 502, "GEMINI_CALL_FAILED");
@@ -165,8 +198,8 @@ async function callWithVideoFallback(
   const videoUri = `https://www.youtube.com/watch?v=${videoId}`;
   let lastError: unknown = null;
 
-  // 1. Try v1beta interactions.create with strict per-call timeout & no SDK retry backoff loops
-  for (const model of VIDEO_INTERACTION_MODELS) {
+  // 1. Try v1beta interactions.create with low thinking_level & strict timeout across active Gemini 3.5+ / 4 models
+  for (const model of MODEL_CHAIN.slice(0, 3)) {
     try {
       const interaction = (await withTimeout(
         ai.interactions.create(
@@ -175,12 +208,15 @@ async function callWithVideoFallback(
             input: [
               { type: "text", text: prompt },
               { type: "video", uri: videoUri }
-            ]
+            ],
+            generation_config: {
+              thinking_level: "low"
+            }
           },
-          { timeout: 14000, maxRetries: 0 }
+          { timeout: 16000, maxRetries: 0 }
         ),
-        14500,
-        `interactions.create(${model})`
+        16500,
+        `interactions.create(${model}, video)`
       )) as {
         output_text?: string;
         outputs?: Array<{ type?: string; text?: string }>;
@@ -189,29 +225,11 @@ async function callWithVideoFallback(
       if (text) return { text, fromMetadataFallback: false };
     } catch (err) {
       lastError = err;
-      console.error(`[gemini] interactions(${model}) failed:`, describeError(err));
+      console.error(`[gemini] video interactions(${model}) failed:`, describeError(err));
     }
   }
 
-  // 2. Fallback to v1beta generateContent with fileData URI (without video/mp4 override)
-  try {
-    const res = await withTimeout(
-      ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: [prompt, { fileData: { fileUri: videoUri } }],
-        config: { abortSignal: AbortSignal.timeout(12000) }
-      }),
-      12500,
-      "generateContent(gemini-2.5-flash, fileData)"
-    );
-    const text = res.text?.trim() ?? "";
-    if (text) return { text, fromMetadataFallback: false };
-  } catch (err) {
-    lastError = err;
-    console.error("[gemini] generateContent(fileData) failed:", describeError(err));
-  }
-
-  // 3. Fast metadata fallback using YouTube official title, channel, duration & description
+  // 2. Fallback to fast YouTube official metadata & description analysis
   try {
     const ytKey = resolveApiKey();
     const [video] = await withTimeout(
@@ -230,7 +248,7 @@ ${video.description.slice(0, 3000)}
 Task:
 ${prompt}`;
 
-      const text = await callTextWithFallback(ai, metaPrompt, 10000);
+      const text = await callTextWithFallback(ai, metaPrompt, 12000);
       return { text, fromMetadataFallback: true };
     }
   } catch (err) {
@@ -277,7 +295,7 @@ export async function analyzeYouTubeVideo(params: {
     if (hit) return hit;
   }
 
-  const ai = createGeminiClient(apiKey, 14000);
+  const ai = createGeminiClient(apiKey, 16000);
 
   let prompt = "";
   if (params.mode === "summary") {
@@ -384,7 +402,7 @@ export async function discoverVideosWithAI(params: {
   }>(cacheKey);
   if (hit) return hit;
 
-  const ai = createGeminiClient(apiKey, 10000);
+  const ai = createGeminiClient(apiKey, 12000);
   const instruction = `Convert this natural-language video discovery request into optimal YouTube search parameters.
 User current country: ${params.currentCountry}
 User request: "${cleanPrompt}"
@@ -398,7 +416,7 @@ Return ONLY valid JSON:
   "reason": "short 1-sentence explanation of the search strategy"
 }`;
 
-  const raw = await callTextWithFallback(ai, instruction, 9000);
+  const raw = await callTextWithFallback(ai, instruction, 11000);
   const parsed = parseJsonObject<{
     searchQuery?: string;
     country?: string;
