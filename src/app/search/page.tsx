@@ -8,6 +8,7 @@ import { VideoCard } from "@/components/VideoCard";
 import { useLibraryState } from "@/hooks/useLibraryState";
 import { apiFetch, ClientApiError } from "@/lib/client-api";
 import { getCountryOption, getIndiaStateOption, isIndiaRegion } from "@/lib/regions";
+import { recordSearchQuery } from "@/lib/storage";
 import { filterVideos } from "@/lib/unslop";
 import type { VideoItem } from "@/types/youtube";
 
@@ -19,6 +20,7 @@ interface SearchResponse {
 function SearchContent() {
   const searchParams = useSearchParams();
   const query = searchParams.get("q")?.trim() ?? "";
+  const liveParam = searchParams.get("live") === "1";
 
   const {
     hydrated,
@@ -32,13 +34,23 @@ function SearchContent() {
 
   const [duration, setDuration] = useState("any");
   const [order, setOrder] = useState("relevance");
-  const [liveOnly, setLiveOnly] = useState(false);
+  const [liveOnly, setLiveOnly] = useState(liveParam);
 
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [nextPageToken, setNextPageToken] = useState<string | undefined>();
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<{ message: string; code?: string } | null>(null);
+
+  useEffect(() => {
+    setLiveOnly(liveParam);
+  }, [liveParam]);
+
+  useEffect(() => {
+    if (query) {
+      recordSearchQuery(query);
+    }
+  }, [query]);
 
   const runSearch = useCallback(
     async (pageToken?: string) => {
@@ -96,10 +108,11 @@ function SearchContent() {
 
   if (!query) {
     return (
-      <div className="rounded-lg border border-border bg-surface p-8 text-center">
-        <p className="text-sm font-medium text-ink">Enter a keyword in the search bar above.</p>
+      <div className="rounded-xl border border-border bg-surface p-10 text-center">
+        <p className="text-sm font-medium text-ink">Start typing in the search bar above.</p>
         <p className="mt-1 text-xs text-muted">
-          Search across public YouTube videos, filtered by {countryOpt.name}
+          Live search recommendations adapt to your recent searches, followed channels, and{" "}
+          {countryOpt.name}
           {stateOpt && stateOpt.code !== "ALL" ? ` (${stateOpt.name})` : ""}.
         </p>
       </div>
@@ -122,7 +135,7 @@ function SearchContent() {
             aria-label="Duration"
             value={duration}
             onChange={(e) => setDuration(e.target.value)}
-            className="h-8 rounded-md border border-border bg-surface px-2.5 text-ink focus:outline-none"
+            className="h-8 rounded-lg border border-border bg-surface px-2.5 text-ink focus:outline-none"
           >
             <option value="any">Any duration</option>
             <option value="short">Short (&lt; 4 min)</option>
@@ -134,7 +147,7 @@ function SearchContent() {
             aria-label="Sort by"
             value={order}
             onChange={(e) => setOrder(e.target.value)}
-            className="h-8 rounded-md border border-border bg-surface px-2.5 text-ink focus:outline-none"
+            className="h-8 rounded-lg border border-border bg-surface px-2.5 text-ink focus:outline-none"
           >
             <option value="relevance">Relevance</option>
             <option value="date">Upload date</option>
@@ -145,7 +158,7 @@ function SearchContent() {
           <button
             type="button"
             onClick={() => setLiveOnly((prev) => !prev)}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-3 font-medium transition ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 font-medium transition ${
               liveOnly
                 ? "border-accent bg-accent text-white"
                 : "border-border bg-surface text-muted hover:text-ink"
@@ -162,16 +175,13 @@ function SearchContent() {
       )}
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {Array.from({ length: 8 }).map((_, idx) => (
-            <div
-              key={idx}
-              className="aspect-video animate-pulse rounded-lg border border-border bg-surface"
-            />
+            <div key={idx} className="aspect-video animate-pulse rounded-xl bg-surface" />
           ))}
         </div>
       ) : visibleVideos.length === 0 && !error ? (
-        <div className="rounded-lg border border-border bg-surface p-8 text-center">
+        <div className="rounded-xl border border-border bg-surface p-10 text-center">
           <p className="text-sm font-medium text-ink">No matching videos found.</p>
           <p className="mt-1 text-xs text-muted">
             Try clearing filters or toggling Unslop settings in the header.
@@ -179,7 +189,7 @@ function SearchContent() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {visibleVideos.map((video) => (
               <VideoCard
                 key={video.id}
@@ -198,7 +208,7 @@ function SearchContent() {
                 type="button"
                 disabled={loadingMore}
                 onClick={() => runSearch(nextPageToken)}
-                className="inline-flex items-center gap-2 rounded-md border border-border bg-surface px-5 py-2 text-xs font-medium text-ink transition hover:bg-elevated disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-5 py-2 text-xs font-medium text-ink transition hover:bg-elevated disabled:opacity-50"
               >
                 {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <span>{loadingMore ? "Loading..." : "Load More"}</span>
@@ -215,12 +225,9 @@ export default function SearchPage() {
   return (
     <Suspense
       fallback={
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {Array.from({ length: 8 }).map((_, idx) => (
-            <div
-              key={idx}
-              className="aspect-video animate-pulse rounded-lg border border-border bg-surface"
-            />
+            <div key={idx} className="aspect-video animate-pulse rounded-xl bg-surface" />
           ))}
         </div>
       }
