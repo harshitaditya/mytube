@@ -11,14 +11,17 @@ export class ClientApiError extends Error {
   }
 }
 
-export async function apiFetch<T>(url: string): Promise<T> {
+export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const customKey = getCustomApiKey();
-  const headers: HeadersInit = {};
+  const headers = new Headers(init?.headers);
   if (customKey) {
-    headers["x-yt-api-key"] = customKey;
+    headers.set("x-yt-api-key", customKey);
+  }
+  if (init?.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
   }
 
-  const response = await fetch(url, { headers });
+  const response = await fetch(url, { ...init, headers });
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {

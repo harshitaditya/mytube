@@ -4,7 +4,8 @@ export const DEFAULT_UNSLOP_SETTINGS: UnslopSettings = {
   hideShorts: true,
   hideClickbait: true,
   hideRegionBlocked: false,
-  focusMode: false
+  focusMode: false,
+  pauseHistory: false
 };
 
 const SLOP_PHRASE_PATTERN =
