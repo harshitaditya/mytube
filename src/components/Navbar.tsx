@@ -6,7 +6,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Globe,
   History,
+  Loader2,
   Menu,
+  Play,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -14,6 +16,7 @@ import {
   X
 } from "lucide-react";
 import { useLibraryState } from "@/hooks/useLibraryState";
+import { apiFetch } from "@/lib/client-api";
 import { COUNTRIES, getCountryOption, getIndiaStateOption, isIndiaRegion } from "@/lib/regions";
 import { recordSearchQuery, saveRegionPreference } from "@/lib/storage";
 import type { UnslopSettings } from "@/types/youtube";
@@ -42,6 +45,8 @@ export function Navbar() {
   } = useLibraryState();
 
   const [query, setQuery] = useState(searchParams.get("q") ?? "");
+  const [aiMode, setAiMode] = useState(false);
+  const [aiDiscovering, setAiDiscovering] = useState(false);
   const [liveSuggestions, setLiveSuggestions] = useState<string[]>([]);
   const [searchFocused, setSearchFocused] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -75,7 +80,7 @@ export function Navbar() {
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (!trimmed) {
+    if (!trimmed || aiMode) {
       setLiveSuggestions([]);
       return;
     }
@@ -91,7 +96,7 @@ export function Navbar() {
         const data = (await res.json()) as { suggestions?: string[] };
         setLiveSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
       } catch {
-        // Ignore abort or network issues for autocomplete
+        // Ignore abort/network errors
       }
     }, 180);
 
@@ -99,9 +104,10 @@ export function Navbar() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, region.country]);
+  }, [query, region.country, aiMode]);
 
   const suggestions = useMemo<SuggestionItem[]>(() => {
+    if (aiMode) return [];
     const trimmed = query.trim().toLowerCase();
     const countryName = getCountryOption(region.country).name;
     const stateOpt = isIndiaRegion(region.country)
@@ -161,15 +167,50 @@ export function Navbar() {
     }
 
     return items.slice(0, 9);
-  }, [query, region.country, region.indiaState, searchHistory, interests, followed, liveSuggestions]);
+  }, [aiMode, query, region.country, region.indiaState, searchHistory, interests, followed, liveSuggestions]);
 
-  const executeSearch = (text: string) => {
+  const executeSearch = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    recordSearchQuery(trimmed);
-    setQuery(trimmed);
     setSearchFocused(false);
     setActiveIndex(-1);
+
+    if (aiMode) {
+      setAiDiscovering(true);
+      try {
+        const res = await apiFetch<{
+          searchQuery: string;
+          country?: string;
+          duration?: string;
+          liveOnly?: boolean;
+          reason?: string;
+        }>("/api/ai/discover", {
+          method: "POST",
+          body: JSON.stringify({ prompt: trimmed, country: region.country })
+        });
+        if (res.country && COUNTRIES.some((c) => c.code === res.country)) {
+          saveRegionPreference({
+            country: res.country,
+            indiaState: isIndiaRegion(res.country) ? region.indiaState : "ALL"
+          });
+        }
+        const params = new URLSearchParams({ q: res.searchQuery });
+        if (res.duration && res.duration !== "any") params.set("duration", res.duration);
+        if (res.liveOnly) params.set("live", "1");
+        if (res.reason) params.set("aiReason", res.reason);
+        recordSearchQuery(res.searchQuery);
+        router.push(`/search?${params.toString()}`);
+      } catch {
+        recordSearchQuery(trimmed);
+        router.push(`/search?q=${encodeURIComponent(trimmed)}`);
+      } finally {
+        setAiDiscovering(false);
+      }
+      return;
+    }
+
+    recordSearchQuery(trimmed);
+    setQuery(trimmed);
     router.push(`/search?q=${encodeURIComponent(trimmed)}`);
   };
 
@@ -211,135 +252,166 @@ export function Navbar() {
   const unslopFlags: Array<{ key: keyof UnslopSettings; label: string }> = [
     { key: "hideShorts", label: "Hide Shorts (<= 65s)" },
     { key: "hideClickbait", label: "Hide clickbait / slop titles" },
+    { key: "longFormOnly", label: "Long-Form & Podcasts (20m+)" },
     { key: "hideRegionBlocked", label: "Hide country-blocked videos" },
     { key: "focusMode", label: "Focus watch mode (no sidebar)" },
     { key: "pauseHistory", label: "Pause watch history" }
   ];
 
   return (
-    <header className="sticky top-0 z-40 border-b border-border bg-surface/95 backdrop-blur">
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-3 px-4 py-2.5 sm:px-6">
-        <div className="flex items-center gap-2.5">
+    <header className="sticky top-0 z-40 border-b border-border bg-canvas/95 backdrop-blur">
+      <div className="mx-auto flex max-w-[1640px] flex-wrap items-center justify-between gap-3 px-4 py-2">
+        {/* Left: Hamburger + Red Play Badge + MyTube */}
+        <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
             onClick={handleToggleSidebar}
-            aria-label="Toggle sidebar"
-            className="hidden h-9 w-9 items-center justify-center rounded-lg border border-border bg-canvas text-muted transition hover:bg-elevated hover:text-ink md:inline-flex"
+            aria-label="Toggle guide"
+            className="hidden h-9 w-9 items-center justify-center rounded-full text-ink transition hover:bg-elevated md:inline-flex"
           >
-            <Menu className="h-4 w-4" />
+            <Menu className="h-5 w-5" />
           </button>
 
-          <Link
-            href="/"
-            className="flex items-center gap-2 text-base font-semibold tracking-tight text-ink hover:text-white"
-          >
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-accent text-xs font-bold text-white shadow-sm">
-              MT
+          <Link href="/" className="flex items-center gap-1.5 text-ink">
+            <span className="inline-flex h-6 w-8 items-center justify-center rounded-md bg-accent text-white">
+              <Play className="h-3.5 w-3.5 fill-current" />
             </span>
-            <span>MyTube</span>
+            <span className="text-lg font-bold tracking-tight text-white">MyTube</span>
+            <span className="ml-0.5 text-[11px] font-medium text-muted">{region.country}</span>
           </Link>
         </div>
 
-        <div ref={searchRef} className="relative order-3 w-full sm:order-2 sm:mx-auto sm:flex-1 sm:max-w-xl">
+        {/* Center: YouTube Split Pill Search Bar + AI Smart Discovery */}
+        <div
+          ref={searchRef}
+          className="relative order-3 flex w-full items-center gap-2 sm:order-2 sm:mx-auto sm:flex-1 sm:max-w-2xl"
+        >
           <form
             onSubmit={(e) => {
               e.preventDefault();
               executeSearch(query);
             }}
-            className="relative flex w-full items-center"
+            className="flex flex-1 items-center"
           >
-            <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-muted" />
-            <input
-              type="text"
-              value={query}
-              onFocus={() => setSearchFocused(true)}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setSearchFocused(true);
-                setActiveIndex(-1);
-              }}
-              onKeyDown={handleKeyDown}
-              placeholder="Search videos, channels, live streams..."
-              className="h-10 w-full rounded-full border border-border bg-canvas pl-10 pr-24 text-sm text-ink placeholder:text-muted focus:border-ink/40 focus:outline-none"
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => {
-                  setQuery("");
-                  setLiveSuggestions([]);
+            <div className="relative flex flex-1 items-center">
+              <input
+                type="text"
+                value={query}
+                onFocus={() => setSearchFocused(true)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
                   setSearchFocused(true);
+                  setActiveIndex(-1);
                 }}
-                className="absolute right-16 rounded-full p-1 text-muted hover:text-ink"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
+                onKeyDown={handleKeyDown}
+                placeholder={
+                  aiMode
+                    ? "Describe what to watch (e.g. '30m relaxing Japan rail doc')..."
+                    : "Search"
+                }
+                className="h-10 w-full rounded-l-full border border-border bg-[#121212] pl-4 pr-9 text-sm text-ink placeholder:text-[#888888] focus:border-[#3ea6ff] focus:outline-none"
+              />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setQuery("");
+                    setLiveSuggestions([]);
+                    setSearchFocused(true);
+                  }}
+                  className="absolute right-2.5 rounded-full p-1 text-muted hover:text-ink"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
             <button
               type="submit"
-              className="absolute right-1.5 h-7 rounded-full bg-elevated px-3.5 text-xs font-medium text-ink transition hover:bg-border"
+              disabled={aiDiscovering}
+              aria-label="Search"
+              className="inline-flex h-10 w-16 items-center justify-center rounded-r-full border border-l-0 border-border bg-[#222222] text-ink transition hover:bg-elevated disabled:opacity-60"
             >
-              Search
+              {aiDiscovering ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Search className="h-4 w-4" />
+              )}
             </button>
           </form>
 
-          {searchFocused && suggestions.length > 0 && (
-            <div className="absolute left-0 right-0 z-50 mt-2 overflow-hidden rounded-xl border border-border bg-surface shadow-2xl">
-              <div className="p-1.5">
-                {suggestions.map((item, idx) => {
-                  const highlighted = idx === activeIndex;
-                  return (
-                    <div
-                      key={item.id}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        handleSelectItem(item);
-                      }}
-                      className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs transition ${
-                        highlighted ? "bg-elevated text-white" : "text-ink hover:bg-elevated"
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        {item.kind === "channel" ? (
-                          <Star className="h-3.5 w-3.5 shrink-0 text-accent" />
-                        ) : item.kind === "recent" ? (
-                          <History className="h-3.5 w-3.5 shrink-0 text-muted" />
-                        ) : item.kind === "prompt" ? (
-                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
-                        ) : (
-                          <Search className="h-3.5 w-3.5 shrink-0 text-muted" />
-                        )}
-                        <span className="truncate">{item.label}</span>
-                      </span>
+          <button
+            type="button"
+            onClick={() => {
+              setAiMode((prev) => !prev);
+              setSearchFocused(false);
+            }}
+            title="Toggle AI Natural-Language Discovery Search"
+            className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition ${
+              aiMode
+                ? "border-accent bg-accent text-white"
+                : "border-border bg-elevated text-ink hover:bg-[#383838]"
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Ask AI</span>
+          </button>
 
-                      {item.kind === "channel" && (
-                        <span className="shrink-0 text-[11px] text-muted">Followed</span>
+          {searchFocused && suggestions.length > 0 && (
+            <div className="absolute left-0 right-16 top-11 z-50 overflow-hidden rounded-xl border border-border bg-menu py-2 shadow-2xl">
+              {suggestions.map((item, idx) => {
+                const highlighted = idx === activeIndex;
+                return (
+                  <div
+                    key={item.id}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelectItem(item);
+                    }}
+                    className={`flex cursor-pointer items-center justify-between gap-2 px-4 py-2 text-xs transition ${
+                      highlighted ? "bg-[#383838] text-white" : "text-ink hover:bg-[#383838]"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-3">
+                      {item.kind === "channel" ? (
+                        <Star className="h-3.5 w-3.5 shrink-0 text-accent" />
+                      ) : item.kind === "recent" ? (
+                        <History className="h-3.5 w-3.5 shrink-0 text-muted" />
+                      ) : item.kind === "prompt" ? (
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+                      ) : (
+                        <Search className="h-3.5 w-3.5 shrink-0 text-muted" />
                       )}
-                      {item.kind === "recent" && (
-                        <button
-                          type="button"
-                          aria-label={`Remove ${item.label}`}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            handleRemoveSearchQuery(item.label);
-                          }}
-                          className="shrink-0 rounded p-1 text-muted hover:text-ink"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                      <span className="truncate font-medium">{item.label}</span>
+                    </span>
+
+                    {item.kind === "channel" && (
+                      <span className="shrink-0 text-[11px] text-muted">Followed</span>
+                    )}
+                    {item.kind === "recent" && (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${item.label}`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleRemoveSearchQuery(item.label);
+                        }}
+                        className="shrink-0 rounded p-1 text-muted hover:text-ink"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
 
-        <div className="order-2 ml-auto flex items-center gap-2 sm:order-3">
-          <label className="flex h-9 items-center gap-1.5 rounded-lg border border-border bg-canvas px-2.5 text-xs text-muted">
+        {/* Right: Country + Unslop Controls */}
+        <div className="order-2 flex items-center gap-2 sm:order-3">
+          <label className="flex h-9 items-center gap-1.5 rounded-full border border-border bg-elevated px-3 text-xs text-ink">
             <Globe className="h-3.5 w-3.5 text-muted" />
             <span className="sr-only">Country</span>
             <select
@@ -349,7 +421,7 @@ export function Navbar() {
               className="bg-transparent text-xs font-medium text-ink focus:outline-none"
             >
               {COUNTRIES.map((c) => (
-                <option key={c.code} value={c.code} className="bg-surface text-ink">
+                <option key={c.code} value={c.code} className="bg-menu text-ink">
                   {c.name} ({c.code})
                 </option>
               ))}
@@ -360,16 +432,16 @@ export function Navbar() {
             <button
               type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-xs font-medium text-ink transition hover:bg-elevated"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-xs font-medium text-ink transition hover:bg-[#383838]"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
+              <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>Unslop</span>
             </button>
 
             {menuOpen && (
-              <div className="absolute right-0 mt-2 w-64 rounded-xl border border-border bg-surface p-3 shadow-2xl">
+              <div className="absolute right-0 mt-2 w-64 rounded-xl border border-border bg-menu p-3 shadow-2xl">
                 <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted">
-                  Anti-Slop &amp; Privacy
+                  Filters &amp; Privacy
                 </p>
                 <div className="space-y-1.5 text-xs">
                   {unslopFlags.map((flag) => (

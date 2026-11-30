@@ -3,20 +3,21 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
+  Ban,
   Bookmark,
   Flame,
+  Globe,
   History,
+  Home,
   Radio,
-  Settings,
-  Sparkles,
-  Star
+  Tv
 } from "lucide-react";
 import { useLibraryState } from "@/hooks/useLibraryState";
 
 export function SidebarRail() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { sidebarCollapsed, interests, followed, unslop } = useLibraryState();
+  const { sidebarCollapsed } = useLibraryState();
 
   const homeTab = searchParams.get("tab") || "for_you";
   const libraryTab = searchParams.get("tab") || "watch_later";
@@ -25,25 +26,36 @@ export function SidebarRail() {
   const primaryLinks = [
     {
       href: "/?tab=for_you",
-      label: "For You",
-      icon: Sparkles,
+      label: "Home (For You)",
+      shortLabel: "Home",
+      icon: Home,
       active: pathname === "/" && homeTab === "for_you"
-    },
-    {
-      href: "/?tab=following",
-      label: "Following",
-      icon: Star,
-      active: pathname === "/" && homeTab === "following"
     },
     {
       href: "/?tab=trending",
       label: "Trending",
+      shortLabel: "Trending",
       icon: Flame,
       active: pathname === "/" && homeTab === "trending"
     },
     {
+      href: "/?tab=world",
+      label: "World Trending",
+      shortLabel: "World",
+      icon: Globe,
+      active: pathname === "/" && homeTab === "world"
+    },
+    {
+      href: "/?tab=following",
+      label: "Subscriptions",
+      shortLabel: "Subs",
+      icon: Tv,
+      active: pathname === "/" && homeTab === "following"
+    },
+    {
       href: "/search?q=live+news+music&live=1",
-      label: "Live",
+      label: "Live Streams",
+      shortLabel: "Live",
       icon: Radio,
       active: isLiveSearch
     }
@@ -51,105 +63,102 @@ export function SidebarRail() {
 
   const libraryLinks = [
     {
-      href: "/library?tab=watch_later",
-      label: "Watch Later",
-      icon: Bookmark,
-      active: pathname === "/library" && libraryTab === "watch_later"
-    },
-    {
       href: "/library?tab=history",
       label: "History",
+      shortLabel: "History",
       icon: History,
       active: pathname === "/library" && libraryTab === "history"
     },
     {
-      href: "/library?tab=settings",
-      label: "API Settings",
-      icon: Settings,
-      active: pathname === "/library" && libraryTab === "settings"
+      href: "/library?tab=watch_later",
+      label: "Watch Later",
+      shortLabel: "Saved",
+      icon: Bookmark,
+      active: pathname === "/library" && libraryTab === "watch_later"
+    },
+    {
+      href: "/library?tab=blocked",
+      label: "Blocked Channels",
+      shortLabel: "Blocked",
+      icon: Ban,
+      active: pathname === "/library" && libraryTab === "blocked"
     }
   ];
 
   return (
     <>
-      {/* Desktop Collapsible Rail */}
       <aside
-        className={`hidden shrink-0 flex-col justify-between border-r border-border bg-surface/60 p-3 transition-all md:flex ${
-          sidebarCollapsed ? "w-[68px]" : "w-[208px]"
+        className={`hidden shrink-0 flex-col border-r border-border bg-canvas px-2 py-3 transition-all md:flex ${
+          sidebarCollapsed ? "w-[72px]" : "w-[232px]"
         }`}
       >
-        <div className="space-y-4">
-          <nav className="space-y-1">
-            {primaryLinks.map((item) => {
-              const Icon = item.icon;
-              return (
-                <Link
-                  key={item.label}
-                  href={item.href}
-                  title={item.label}
-                  className={`flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium transition ${
-                    item.active
-                      ? "bg-elevated text-ink"
-                      : "text-muted hover:bg-elevated/60 hover:text-ink"
-                  }`}
-                >
-                  <Icon className={`h-4 w-4 shrink-0 ${item.active ? "text-accent" : ""}`} />
-                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-                </Link>
-              );
-            })}
-          </nav>
+        <nav className="space-y-1">
+          {primaryLinks.map((item) => {
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.label}
+                href={item.href}
+                title={item.label}
+                className={`flex items-center rounded-xl px-3 py-2.5 text-xs font-medium transition ${
+                  sidebarCollapsed ? "flex-col justify-center gap-1 text-[10px]" : "gap-4"
+                } ${
+                  item.active
+                    ? "bg-elevated text-white"
+                    : "text-ink hover:bg-elevated/70"
+                }`}
+              >
+                <Icon className="h-5 w-5 shrink-0" />
+                <span className="truncate">{sidebarCollapsed ? item.shortLabel : item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
 
-          <div className="border-t border-border pt-3">
-            <nav className="space-y-1">
-              {libraryLinks.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <Link
-                    key={item.label}
-                    href={item.href}
-                    title={item.label}
-                    className={`flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium transition ${
-                      item.active
-                        ? "bg-elevated text-ink"
-                        : "text-muted hover:bg-elevated/60 hover:text-ink"
-                    }`}
-                  >
-                    <Icon className={`h-4 w-4 shrink-0 ${item.active ? "text-accent" : ""}`} />
-                    {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-                  </Link>
-                );
-              })}
-            </nav>
-          </div>
-        </div>
+        <div className="my-3 border-t border-border" />
 
         {!sidebarCollapsed && (
-          <div className="rounded-lg border border-border bg-canvas p-3 text-xs">
-            <p className="font-medium text-ink">
-              {unslop.pauseHistory ? "History Paused" : "Personal Taste On"}
-            </p>
-            <p className="mt-0.5 text-muted">
-              {interests.length} topics • {followed.length} followed
-            </p>
-          </div>
+          <p className="px-3 pb-1.5 text-xs font-semibold text-ink">You</p>
         )}
+
+        <nav className="space-y-1">
+          {libraryLinks.map((item) => {
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.label}
+                href={item.href}
+                title={item.label}
+                className={`flex items-center rounded-xl px-3 py-2.5 text-xs font-medium transition ${
+                  sidebarCollapsed ? "flex-col justify-center gap-1 text-[10px]" : "gap-4"
+                } ${
+                  item.active
+                    ? "bg-elevated text-white"
+                    : "text-ink hover:bg-elevated/70"
+                }`}
+              >
+                <Icon className="h-5 w-5 shrink-0" />
+                <span className="truncate">{sidebarCollapsed ? item.shortLabel : item.label}</span>
+              </Link>
+            );
+          })}
+        </nav>
       </aside>
 
-      {/* Mobile Compact Bottom Nav */}
-      <nav className="fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-border bg-surface/95 py-2 backdrop-blur md:hidden">
-        {[...primaryLinks.slice(0, 3), libraryLinks[0], libraryLinks[1]].map((item) => {
+      {/* Mobile Bottom Bar */}
+      <nav className="fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-border bg-canvas/95 py-2 backdrop-blur md:hidden">
+        {[primaryLinks[0], primaryLinks[1], primaryLinks[2], primaryLinks[3], libraryLinks[1]].map((item) => {
           const Icon = item.icon;
           return (
             <Link
               key={item.label}
               href={item.href}
               className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-medium ${
-                item.active ? "text-ink" : "text-muted"
+                item.active ? "text-white" : "text-muted"
               }`}
             >
-              <Icon className={`h-4 w-4 ${item.active ? "text-accent" : ""}`} />
-              <span>{item.label}</span>
+              <Icon className="h-4 w-4" />
+              <span>{item.shortLabel}</span>
             </Link>
           );
         })}
