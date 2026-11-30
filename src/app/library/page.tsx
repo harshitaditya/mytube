@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { KeyRound, Trash2 } from "lucide-react";
 import { VideoCard } from "@/components/VideoCard";
 import { useLibraryState } from "@/hooks/useLibraryState";
@@ -23,8 +23,12 @@ export default function LibraryPage() {
   } = useLibraryState();
 
   const [tab, setTab] = useState<LibraryTab>("watch_later");
-  const [apiKey, setApiKey] = useState(() => getCustomApiKey());
+  const [apiKey, setApiKey] = useState("");
   const [savedToast, setSavedToast] = useState(false);
+
+  useEffect(() => {
+    setApiKey(getCustomApiKey());
+  }, []);
 
   const handleSaveKey = (e: React.FormEvent) => {
     e.preventDefault();

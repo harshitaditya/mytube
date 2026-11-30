@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, KeyRound } from "lucide-react";
 import { getCustomApiKey, saveCustomApiKey } from "@/lib/storage";
 
@@ -11,9 +11,13 @@ interface ApiErrorBannerProps {
 }
 
 export function ApiErrorBanner({ message, code, onRetry }: ApiErrorBannerProps) {
-  const [apiKey, setApiKey] = useState(() => getCustomApiKey());
+  const [apiKey, setApiKey] = useState("");
   const showKeyInput =
     code === "MISSING_API_KEY" || code === "QUOTA_EXCEEDED" || code === "INVALID_API_KEY";
+
+  useEffect(() => {
+    setApiKey(getCustomApiKey());
+  }, []);
 
   const handleSaveKey = (e: React.FormEvent) => {
     e.preventDefault();
