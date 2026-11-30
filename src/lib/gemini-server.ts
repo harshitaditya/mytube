@@ -5,10 +5,10 @@ import type { AiChapter, AiVerdict } from "@/types/youtube";
 
 const MODEL_CHAIN = [
   "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
   "gemini-3.6-flash",
   "gemini-3.7-flash",
-  "gemini-3.8-flash",
-  "gemini-4-neon"
+  "gemini-3.8-flash"
 ] as const;
 
 const aiCache = new Map<string, { expiresAt: number; data: unknown }>();
@@ -40,7 +40,7 @@ export function resolveGeminiKey(): string {
   return key;
 }
 
-function createGeminiClient(apiKey: string, timeoutMs = 15000): GoogleGenAI {
+function createGeminiClient(apiKey: string, timeoutMs = 28000): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     apiVersion: "v1beta",
@@ -69,6 +69,50 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 
 function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function buildFriendlyFailure(errors: string[], fallbackMsg: string): GeminiApiError {
+  const combined = errors.join(" | ");
+  const hasQuotaExhausted =
+    combined.includes("429") ||
+    combined.includes("RESOURCE_EXHAUSTED") ||
+    combined.includes("Rate limit exceeded");
+  const allRateOrDemand =
+    errors.length > 0 &&
+    errors.every(
+      (m) =>
+        m.includes("429") ||
+        m.includes("503") ||
+        m.includes("RESOURCE_EXHAUSTED") ||
+        m.includes("high demand")
+    );
+
+  if (hasQuotaExhausted && allRateOrDemand) {
+    return new GeminiApiError(
+      "Gemini API Free Tier daily quota reached across fallback models (20 req/day limit on Free Tier). Wait for daily reset or upgrade your Google AI Studio plan.",
+      429,
+      "GEMINI_QUOTA_EXCEEDED"
+    );
+  }
+
+  if (hasQuotaExhausted) {
+    return new GeminiApiError(
+      "Gemini API Free Tier rate limit / demand spike hit. Please retry shortly or check your Google AI Studio quota.",
+      429,
+      "GEMINI_RATE_LIMITED"
+    );
+  }
+
+  const last = errors[errors.length - 1] || fallbackMsg;
+  if (last.includes("timed out") || last.includes("aborted")) {
+    return new GeminiApiError(
+      "Gemini took too long to respond for this video. Please try again or try another video.",
+      504,
+      "GEMINI_TIMEOUT"
+    );
+  }
+
+  return new GeminiApiError(last || fallbackMsg, 502, "GEMINI_CALL_FAILED");
 }
 
 function getAiCached<T>(key: string): T | null {
@@ -138,9 +182,9 @@ function parseTimestampToSeconds(timeStr: string): number {
 async function callTextWithFallback(
   ai: GoogleGenAI,
   prompt: string,
-  timeoutMs = 12000
+  timeoutMs = 20000,
+  errorsOut: string[] = []
 ): Promise<string> {
-  let lastError: unknown = null;
   for (const model of MODEL_CHAIN) {
     try {
       const interaction = (await withTimeout(
@@ -163,31 +207,36 @@ async function callTextWithFallback(
       const text = extractInteractionText(interaction);
       if (text) return text;
     } catch (err) {
-      lastError = err;
-      console.error(`[gemini] interactions text ${model} failed:`, describeError(err));
-    }
+      const msg = describeError(err);
+      errorsOut.push(msg);
+      console.error(`[gemini] text ${model} failed:`, msg);
 
-    try {
-      const res = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            abortSignal: AbortSignal.timeout(timeoutMs)
-          }
-        }),
-        timeoutMs + 500,
-        `generateContent(${model})`
-      );
-      const text = res.text?.trim() ?? "";
-      if (text) return text;
-    } catch (err) {
-      lastError = err;
-      console.error(`[gemini] generateContent text ${model} failed:`, describeError(err));
+      // Only try generateContent on same model if it wasn't a quota/timeout/availability issue
+      if (!msg.includes("429") && !msg.includes("503") && !msg.includes("timed out")) {
+        try {
+          const res = await withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                abortSignal: AbortSignal.timeout(timeoutMs)
+              }
+            }),
+            timeoutMs + 500,
+            `generateContent(${model})`
+          );
+          const text = res.text?.trim() ?? "";
+          if (text) return text;
+        } catch (gcErr) {
+          const gcMsg = describeError(gcErr);
+          errorsOut.push(gcMsg);
+          console.error(`[gemini] generateContent ${model} failed:`, gcMsg);
+        }
+      }
     }
   }
-  throw new GeminiApiError(describeError(lastError) || "Gemini request failed.", 502, "GEMINI_CALL_FAILED");
+  throw buildFriendlyFailure(errorsOut, "Gemini request failed.");
 }
 
 async function callWithVideoFallback(
@@ -196,26 +245,32 @@ async function callWithVideoFallback(
   prompt: string
 ): Promise<{ text: string; fromMetadataFallback: boolean }> {
   const videoUri = `https://www.youtube.com/watch?v=${videoId}`;
-  let lastError: unknown = null;
+  const errors: string[] = [];
 
-  // 1. Try v1beta interactions.create with low thinking_level & strict timeout across active Gemini 3.5+ / 4 models
-  for (const model of MODEL_CHAIN.slice(0, 3)) {
+  // 1. Try v1beta interactions.create using agentic processing + low resolution for fast, token-efficient video analysis
+  for (const model of ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash"] as const) {
     try {
+      const useAgentic = model === "gemini-3.5-flash-lite" || model === "gemini-3.6-flash";
       const interaction = (await withTimeout(
         ai.interactions.create(
           {
             model,
             input: [
               { type: "text", text: prompt },
-              { type: "video", uri: videoUri }
+              {
+                type: "video",
+                uri: videoUri,
+                resolution: "low",
+                ...(useAgentic ? { processing: "agentic" as const } : {})
+              }
             ],
             generation_config: {
               thinking_level: "low"
             }
           },
-          { timeout: 16000, maxRetries: 0 }
+          { timeout: 26000, maxRetries: 0 }
         ),
-        16500,
+        26500,
         `interactions.create(${model}, video)`
       )) as {
         output_text?: string;
@@ -224,8 +279,9 @@ async function callWithVideoFallback(
       const text = extractInteractionText(interaction);
       if (text) return { text, fromMetadataFallback: false };
     } catch (err) {
-      lastError = err;
-      console.error(`[gemini] video interactions(${model}) failed:`, describeError(err));
+      const msg = describeError(err);
+      errors.push(msg);
+      console.error(`[gemini] video interactions(${model}) failed:`, msg);
     }
   }
 
@@ -238,29 +294,27 @@ async function callWithVideoFallback(
       "hydrateVideosByIds"
     );
     if (video) {
-      const metaPrompt = `Note: Direct video stream could not be loaded for this YouTube video, so answer strictly using its official YouTube metadata below (do not invent unseen details).
+      const metaPrompt = `Note: Direct video stream was unavailable, so answer strictly using this official YouTube metadata (do not invent unseen details).
 Title: ${video.title}
 Channel: ${video.channelTitle}
 Duration: ${formatDuration(video.durationSeconds) || "Unknown"}
 Description:
-${video.description.slice(0, 3000)}
+${video.description.slice(0, 1500)}
 
 Task:
 ${prompt}`;
 
-      const text = await callTextWithFallback(ai, metaPrompt, 12000);
+      const text = await callTextWithFallback(ai, metaPrompt, 20000, errors);
       return { text, fromMetadataFallback: true };
     }
   } catch (err) {
-    lastError = err;
-    console.error("[gemini] metadata fallback failed:", describeError(err));
+    if (err instanceof GeminiApiError) throw err;
+    const msg = describeError(err);
+    errors.push(msg);
+    console.error("[gemini] metadata fallback failed:", msg);
   }
 
-  throw new GeminiApiError(
-    describeError(lastError) || "Gemini video analysis failed.",
-    502,
-    "GEMINI_CALL_FAILED"
-  );
+  throw buildFriendlyFailure(errors, "Gemini video analysis failed.");
 }
 
 export async function analyzeYouTubeVideo(params: {
@@ -295,7 +349,7 @@ export async function analyzeYouTubeVideo(params: {
     if (hit) return hit;
   }
 
-  const ai = createGeminiClient(apiKey, 16000);
+  const ai = createGeminiClient(apiKey, 28000);
 
   let prompt = "";
   if (params.mode === "summary") {
@@ -402,7 +456,7 @@ export async function discoverVideosWithAI(params: {
   }>(cacheKey);
   if (hit) return hit;
 
-  const ai = createGeminiClient(apiKey, 12000);
+  const ai = createGeminiClient(apiKey, 20000);
   const instruction = `Convert this natural-language video discovery request into optimal YouTube search parameters.
 User current country: ${params.currentCountry}
 User request: "${cleanPrompt}"
@@ -416,7 +470,7 @@ Return ONLY valid JSON:
   "reason": "short 1-sentence explanation of the search strategy"
 }`;
 
-  const raw = await callTextWithFallback(ai, instruction, 11000);
+  const raw = await callTextWithFallback(ai, instruction, 18000);
   const parsed = parseJsonObject<{
     searchQuery?: string;
     country?: string;
