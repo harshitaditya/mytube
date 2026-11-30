@@ -178,11 +178,7 @@ function HomeContent() {
         }
       } catch (err) {
         if (version !== requestVersionRef.current) return;
-        if (err instanceof ClientApiError) {
-          setError(err.message);
-        } else {
-          setError("Failed to load feed.");
-        }
+        setError(err instanceof ClientApiError ? err.message : "Failed to load feed.");
       } finally {
         if (version === requestVersionRef.current) {
           setLoading(false);
@@ -259,8 +255,8 @@ function HomeContent() {
 
   return (
     <div className="space-y-4">
-      {/* Sticky YouTube Chip Bar */}
-      <div className="sticky top-[57px] z-30 -mx-4 border-b border-border bg-canvas/95 px-4 py-2.5 backdrop-blur sm:-mx-6 sm:px-6 space-y-2.5">
+      {/* Sticky on md+ desktop where masthead is single-row; natural flow on phones so it never overlaps */}
+      <div className="-mx-4 border-b border-border bg-canvas/95 px-4 py-2.5 backdrop-blur sm:-mx-6 sm:px-6 md:sticky md:top-[57px] md:z-30 space-y-2.5">
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar text-xs">
           <button
             type="button"
@@ -334,7 +330,6 @@ function HomeContent() {
           )}
         </div>
 
-        {/* Category Chips on Trending / World Trending */}
         {isTrendingView && (
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar text-xs">
             {CATEGORIES.map((cat) => {
@@ -355,7 +350,6 @@ function HomeContent() {
           </div>
         )}
 
-        {/* India-Only State Strip */}
         {tab !== "world" && <IndiaStateStrip />}
       </div>
 
@@ -396,7 +390,7 @@ function HomeContent() {
       {error && <ApiErrorBanner message={error} onRetry={() => loadFeed(false)} />}
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {Array.from({ length: 12 }).map((_, idx) => (
             <div key={idx} className="space-y-2.5">
               <div className="aspect-video animate-pulse rounded-xl bg-surface" />
@@ -411,14 +405,14 @@ function HomeContent() {
           ))}
         </div>
       ) : tab === "following" && followed.length === 0 ? (
-        <div className="rounded-xl border border-border bg-surface p-10 text-center space-y-2">
+        <div className="rounded-xl border border-border bg-surface p-8 text-center space-y-2 sm:p-10">
           <p className="text-sm font-medium text-ink">No subscriptions yet.</p>
           <p className="text-xs text-muted">
             Open any video or channel and click Subscribe / Follow to build your creator feed.
           </p>
         </div>
       ) : visibleVideos.length === 0 && !error ? (
-        <div className="rounded-xl border border-border bg-surface p-10 text-center space-y-2">
+        <div className="rounded-xl border border-border bg-surface p-8 text-center space-y-2 sm:p-10">
           <p className="text-sm font-medium text-ink">No videos match your current filters.</p>
           <p className="text-xs text-muted">
             Try turning off Long-Form (20m+) or adjusting Unslop filters in the top bar.
@@ -443,7 +437,7 @@ function HomeContent() {
                     href={`/watch/${item.id}`}
                     className="group flex items-center gap-3 rounded-xl border border-border bg-surface p-2 transition hover:bg-elevated"
                   >
-                    <div className="aspect-video w-28 shrink-0 overflow-hidden rounded-lg bg-canvas">
+                    <div className="aspect-video w-24 shrink-0 overflow-hidden rounded-lg bg-canvas sm:w-28">
                       {item.thumbnailUrl && (
                         <img
                           src={item.thumbnailUrl}
@@ -465,8 +459,8 @@ function HomeContent() {
             </section>
           )}
 
-          {/* YouTube 4-Column Video Grid */}
-          <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {/* Responsive Video Grid (1 col phones -> 2 col sm/tablets -> 3 col lg -> 4 col xl -> 5 col 2xl) */}
+          <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
             {visibleVideos.map((video) => (
               <VideoCard
                 key={video.id}

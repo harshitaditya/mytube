@@ -88,9 +88,9 @@ export default function PlaylistPage() {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-xl border border-border bg-surface p-5">
+      <div className="rounded-xl border border-border bg-surface p-4 sm:p-5">
         <p className="text-xs uppercase tracking-wider text-muted">Playlist</p>
-        <h1 className="mt-1 text-2xl font-bold text-white">{playlist.title}</h1>
+        <h1 className="mt-1 text-xl font-bold text-white sm:text-2xl">{playlist.title}</h1>
         <p className="mt-1 text-xs text-muted">
           {playlist.channelId ? (
             <Link href={`/channel/${playlist.channelId}`} className="hover:text-ink">
@@ -106,7 +106,7 @@ export default function PlaylistPage() {
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
         {visibleVideos.map((video) => (
           <VideoCard
             key={video.id}

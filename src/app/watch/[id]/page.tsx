@@ -52,10 +52,8 @@ export default function WatchPage() {
   const [error, setError] = useState<string | null>(null);
   const [showFullDesc, setShowFullDesc] = useState(false);
 
-  // Player jump timestamp state
   const [startAtSeconds, setStartAtSeconds] = useState(0);
 
-  // Gemini AI Copilot state
   const [aiLang, setAiLang] = useState<"english" | "hinglish" | "hindi">("english");
   const [aiTab, setAiTab] = useState<"summary" | "verdict" | "ask">("summary");
   const [aiLoading, setAiLoading] = useState(false);
@@ -153,7 +151,7 @@ export default function WatchPage() {
   if (loading) {
     return (
       <div className="space-y-4">
-        <div className="aspect-video w-full animate-pulse rounded-xl bg-surface" />
+        <div className="-mx-4 aspect-video animate-pulse bg-surface sm:mx-0 sm:rounded-xl" />
         <div className="h-8 w-2/3 animate-pulse rounded-lg bg-surface" />
       </div>
     );
@@ -172,10 +170,10 @@ export default function WatchPage() {
   const showSidebar = !unslop.focusMode && (relatedList.length > 0 || channelList.length > 0);
 
   return (
-    <div className={`grid gap-6 ${showSidebar ? "lg:grid-cols-[1fr_380px]" : "mx-auto max-w-5xl"}`}>
+    <div className={`grid gap-6 ${showSidebar ? "lg:grid-cols-[1fr_360px] xl:grid-cols-[1fr_390px]" : "mx-auto max-w-5xl"}`}>
       <div className="space-y-4 min-w-0">
-        {/* YouTube Player Stage */}
-        <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
+        {/* Edge-to-edge on small phones, rounded on sm+ */}
+        <div className="relative -mx-4 aspect-video overflow-hidden bg-black sm:mx-0 sm:rounded-xl">
           {video.embeddable === false ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
               <p className="text-sm font-medium text-ink">
@@ -212,10 +210,10 @@ export default function WatchPage() {
 
         {/* Title & Channel Action Bar */}
         <div className="space-y-3">
-          <h1 className="text-lg font-bold leading-snug text-white sm:text-xl">{video.title}</h1>
+          <h1 className="text-base font-bold leading-snug text-white sm:text-xl">{video.title}</h1>
 
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-3">
               {channel?.thumbnailUrl && (
                 <Link href={`/channel/${video.channelId}`}>
                   <img
@@ -225,10 +223,10 @@ export default function WatchPage() {
                   />
                 </Link>
               )}
-              <div>
+              <div className="min-w-0">
                 <Link
                   href={`/channel/${video.channelId}`}
-                  className="text-sm font-semibold text-white hover:text-ink"
+                  className="block truncate text-sm font-semibold text-white hover:text-ink"
                 >
                   {video.channelTitle}
                 </Link>
@@ -249,7 +247,7 @@ export default function WatchPage() {
                       thumbnailUrl: channel?.thumbnailUrl
                     })
                   }
-                  className={`ml-2 inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition ${
+                  className={`ml-auto inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition sm:ml-2 ${
                     isFollowing
                       ? "bg-elevated text-ink hover:bg-[#383838]"
                       : "bg-white text-black hover:bg-white/90"
@@ -261,9 +259,9 @@ export default function WatchPage() {
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar text-xs font-medium pb-1 sm:pb-0">
               {video.likeCount !== undefined && (
-                <span className="inline-flex h-9 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink">
+                <span className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink">
                   <ThumbsUp className="h-3.5 w-3.5" />
                   <span>{formatCompactNumber(video.likeCount)}</span>
                 </span>
@@ -272,7 +270,7 @@ export default function WatchPage() {
               <button
                 type="button"
                 onClick={() => handleToggleWatchLater(video)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink transition hover:bg-[#383838]"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink transition hover:bg-[#383838]"
               >
                 {isSaved ? (
                   <BookmarkCheck className="h-3.5 w-3.5 text-accent" />
@@ -288,7 +286,7 @@ export default function WatchPage() {
                   onClick={() =>
                     handleBlockChannel({ id: video.channelId, title: video.channelTitle })
                   }
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-muted transition hover:bg-[#383838] hover:text-accent"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-muted transition hover:bg-[#383838] hover:text-accent"
                 >
                   <Ban className="h-3.5 w-3.5" />
                   <span>Block</span>
@@ -299,7 +297,7 @@ export default function WatchPage() {
                 href={`https://www.youtube.com/watch?v=${video.id}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink transition hover:bg-[#383838]"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink transition hover:bg-[#383838]"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
                 <span>YouTube</span>
@@ -309,8 +307,8 @@ export default function WatchPage() {
         </div>
 
         {/* Gemini AI Video Copilot */}
-        <section className="rounded-xl border border-border bg-surface p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <section className="rounded-xl border border-border bg-surface p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-accent" />
               <h2 className="text-sm font-semibold text-white">AI Video Copilot</h2>
@@ -334,21 +332,21 @@ export default function WatchPage() {
                 type="button"
                 disabled={aiLoading}
                 onClick={() => runAiAnalyze("summary")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 font-medium transition ${
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition ${
                   aiTab === "summary" && summaryData
                     ? "bg-ink text-canvas"
                     : "bg-elevated text-ink hover:bg-[#383838]"
                 }`}
               >
                 <Clock className="h-3.5 w-3.5" />
-                <span>Summarize &amp; Chapters</span>
+                <span>Summarize</span>
               </button>
 
               <button
                 type="button"
                 disabled={aiLoading}
                 onClick={() => runAiAnalyze("verdict")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 font-medium transition ${
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition ${
                   aiTab === "verdict" && verdictData
                     ? "bg-ink text-canvas"
                     : "bg-elevated text-ink hover:bg-[#383838]"
@@ -360,7 +358,6 @@ export default function WatchPage() {
             </div>
           </div>
 
-          {/* Ask Anything Q&A Input */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -372,13 +369,13 @@ export default function WatchPage() {
               type="text"
               value={questionInput}
               onChange={(e) => setQuestionInput(e.target.value)}
-              placeholder="Ask AI anything about this video (e.g. 'skip sponsor & summarize main point')..."
-              className="h-9 flex-1 rounded-lg border border-border bg-canvas px-3 text-xs text-ink placeholder:text-muted focus:border-ink/40 focus:outline-none"
+              placeholder="Ask AI about this video..."
+              className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-canvas px-3 text-xs text-ink placeholder:text-muted focus:border-ink/40 focus:outline-none"
             />
             <button
               type="submit"
               disabled={aiLoading || !questionInput.trim()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
             >
               {aiLoading && aiTab === "ask" ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -392,12 +389,12 @@ export default function WatchPage() {
           {aiLoading && (
             <div className="flex items-center gap-2 text-xs text-muted py-2">
               <Loader2 className="h-4 w-4 animate-spin text-accent" />
-              <span>Gemini is watching &amp; analyzing this video...</span>
+              <span>Gemini is analyzing this video...</span>
             </div>
           )}
 
           {aiError && (
-            <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 break-words">
               {aiError}
             </p>
           )}
@@ -455,13 +452,13 @@ export default function WatchPage() {
           )}
 
           {!aiLoading && aiTab === "ask" && qaAnswer && (
-            <div className="border-t border-border pt-3 text-xs leading-relaxed text-ink whitespace-pre-wrap">
+            <div className="border-t border-border pt-3 text-xs leading-relaxed text-ink whitespace-pre-wrap break-words">
               {qaAnswer}
             </div>
           )}
         </section>
 
-        {/* YouTube Description Box */}
+        {/* Description Box */}
         <div className="rounded-xl bg-elevated p-3.5 text-xs text-ink space-y-1.5">
           <p className="font-semibold text-white">
             {video.viewCount !== undefined ? `${formatCompactNumber(video.viewCount)} views` : ""}
@@ -469,7 +466,7 @@ export default function WatchPage() {
           </p>
           {video.description && (
             <div>
-              <p className={`whitespace-pre-wrap leading-relaxed ${showFullDesc ? "" : "line-clamp-3"}`}>
+              <p className={`whitespace-pre-wrap break-words leading-relaxed ${showFullDesc ? "" : "line-clamp-3"}`}>
                 {video.description}
               </p>
               <button
@@ -492,7 +489,7 @@ export default function WatchPage() {
         </div>
       ) : (
         showSidebar && (
-          <aside className="space-y-3">
+          <aside className="space-y-3 min-w-0">
             <div className="flex items-center gap-2 text-xs">
               {relatedList.length > 0 && (
                 <button
@@ -511,7 +508,7 @@ export default function WatchPage() {
                 <button
                   type="button"
                   onClick={() => setSidebarTab("channel")}
-                  className={`rounded-lg px-3 py-1.5 font-medium transition ${
+                  className={`truncate rounded-lg px-3 py-1.5 font-medium transition ${
                     sidebarTab === "channel" || relatedList.length === 0
                       ? "bg-ink text-canvas"
                       : "bg-elevated text-ink hover:bg-[#383838]"
@@ -529,7 +526,7 @@ export default function WatchPage() {
                   href={`/watch/${item.id}`}
                   className="group flex gap-2.5 rounded-xl p-1 transition hover:bg-surface"
                 >
-                  <div className="relative aspect-video w-40 shrink-0 overflow-hidden rounded-lg bg-surface">
+                  <div className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-lg bg-surface sm:w-40">
                     {item.thumbnailUrl && (
                       <img
                         src={item.thumbnailUrl}

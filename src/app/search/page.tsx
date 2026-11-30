@@ -114,7 +114,7 @@ function SearchContent() {
 
   if (!query) {
     return (
-      <div className="rounded-xl border border-border bg-surface p-10 text-center">
+      <div className="rounded-xl border border-border bg-surface p-8 text-center sm:p-10">
         <p className="text-sm font-medium text-ink">Start typing in the search bar above.</p>
         <p className="mt-1 text-xs text-muted">
           Live recommendations adapt to your searches, followed channels, and {countryOpt.name}
@@ -141,7 +141,7 @@ function SearchContent() {
             Region: {countryOpt.name}
             {stateOpt && stateOpt.code !== "ALL" ? ` • State: ${stateOpt.name}` : ""}
           </p>
-          <h1 className="mt-1 text-xl font-semibold text-white">
+          <h1 className="mt-1 text-lg font-semibold text-white sm:text-xl">
             Results for &ldquo;{query}&rdquo;
           </h1>
         </div>
@@ -189,13 +189,13 @@ function SearchContent() {
       {error && <ApiErrorBanner message={error} onRetry={() => runSearch()} />}
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {Array.from({ length: 8 }).map((_, idx) => (
             <div key={idx} className="aspect-video animate-pulse rounded-xl bg-surface" />
           ))}
         </div>
       ) : visibleVideos.length === 0 && !error ? (
-        <div className="rounded-xl border border-border bg-surface p-10 text-center">
+        <div className="rounded-xl border border-border bg-surface p-8 text-center sm:p-10">
           <p className="text-sm font-medium text-ink">No matching videos found.</p>
           <p className="mt-1 text-xs text-muted">
             Try clearing filters or toggling Unslop settings in the header.
@@ -203,7 +203,7 @@ function SearchContent() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
             {visibleVideos.map((video) => (
               <VideoCard
                 key={video.id}

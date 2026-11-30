@@ -104,7 +104,7 @@ export default function ChannelPage() {
     <div className="space-y-6">
       <div className="overflow-hidden rounded-xl border border-border bg-surface">
         {channel.bannerUrl && (
-          <div className="h-32 w-full overflow-hidden bg-elevated sm:h-44">
+          <div className="h-28 w-full overflow-hidden bg-elevated sm:h-44">
             <img
               src={channel.bannerUrl}
               alt={`${channel.title} banner`}
@@ -113,18 +113,18 @@ export default function ChannelPage() {
           </div>
         )}
 
-        <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-4">
+        <div className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+          <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
             {channel.thumbnailUrl && (
               <img
                 src={channel.thumbnailUrl}
                 alt={channel.title}
-                className="h-16 w-16 rounded-full object-cover"
+                className="h-14 w-14 shrink-0 rounded-full object-cover sm:h-16 sm:w-16"
               />
             )}
-            <div>
-              <h1 className="text-xl font-bold text-white">{channel.title}</h1>
-              <p className="mt-1 text-xs text-muted">
+            <div className="min-w-0">
+              <h1 className="truncate text-lg font-bold text-white sm:text-xl">{channel.title}</h1>
+              <p className="mt-1 truncate text-xs text-muted">
                 {channel.customUrl ? `${channel.customUrl} • ` : ""}
                 {channel.subscriberCount !== undefined
                   ? `${formatCompactNumber(channel.subscriberCount)} subscribers`
@@ -136,7 +136,7 @@ export default function ChannelPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <button
               type="button"
               onClick={() =>
@@ -191,7 +191,7 @@ export default function ChannelPage() {
 
       {tab === "videos" ? (
         <>
-          <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
             {visibleVideos.map((video) => (
               <VideoCard
                 key={video.id}
@@ -212,7 +212,7 @@ export default function ChannelPage() {
       ) : playlists.length === 0 ? (
         <p className="text-sm text-muted">No public playlists found for this channel.</p>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
           {playlists.map((pl) => (
             <Link
               key={pl.id}
