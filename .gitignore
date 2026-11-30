@@ -1,0 +1,19 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js
+/.next/
+/out/
+/build
+next-env.d.ts
+
+# Env files
+.env
+.env*.local
+
+# Logs & OS
+npm-debug.log*
+.DS_Store
+*.tsbuildinfo
