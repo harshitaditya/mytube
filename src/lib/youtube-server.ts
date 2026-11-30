@@ -9,7 +9,8 @@ import { extractVideoKeywords } from "@/lib/taste";
 import type { ChannelItem, PlaylistItem, VideoItem } from "@/types/youtube";
 
 const YT_BASE = "https://www.googleapis.com/youtube/v3";
-const MAX_CACHE_ENTRIES = 350;
+const WORLD_REGIONS = ["US", "IN", "GB", "JP", "KR", "BR"] as const;
+const MAX_CACHE_ENTRIES = 400;
 
 interface CacheEntry {
   expiresAt: number;
@@ -29,11 +30,11 @@ export class YouTubeApiError extends Error {
   }
 }
 
-export function resolveApiKey(headerKey?: string | null): string {
-  const key = headerKey?.trim() || process.env.YOUTUBE_API_KEY?.trim() || "";
+export function resolveApiKey(): string {
+  const key = process.env.YOUTUBE_API_KEY?.trim() || "";
   if (!key) {
     throw new YouTubeApiError(
-      "Missing YouTube API key. Add YOUTUBE_API_KEY in Railway Variables / .env.local or save a personal key in Library -> API Settings.",
+      "Missing YOUTUBE_API_KEY on server. Add YOUTUBE_API_KEY in Railway Variables or .env.local.",
       400,
       "MISSING_API_KEY"
     );
@@ -93,13 +94,13 @@ async function fetchYouTube<T>(
 
     if (reason === "quotaExceeded" || reason === "dailyLimitExceeded") {
       throw new YouTubeApiError(
-        "YouTube API daily quota exceeded. Try again later or set your own YouTube API key in Library -> API Settings.",
+        "YouTube API daily quota exceeded. Please try again later.",
         429,
         "QUOTA_EXCEEDED"
       );
     }
     if (reason === "keyInvalid" || response.status === 401) {
-      throw new YouTubeApiError("Invalid YouTube API key.", 401, "INVALID_API_KEY");
+      throw new YouTubeApiError("Invalid server YouTube API key.", 401, "INVALID_API_KEY");
     }
     throw new YouTubeApiError(message, response.status, reason || "YT_API_ERROR");
   }
@@ -250,25 +251,33 @@ export async function hydrateVideosByIds(ids: string[], apiKey: string): Promise
   return attachChannelAvatars(ordered, apiKey);
 }
 
+function getRecentDaysIso(days: number): string {
+  const d = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  return d.toISOString();
+}
+
 export async function fetchFeed(params: {
   country: string;
   indiaState: string;
   categoryId: string;
   pageToken?: string;
+  longForm?: boolean;
   apiKey: string;
 }): Promise<{
   items: VideoItem[];
   nextPageToken?: string;
-  mode: "trending" | "state_filtered" | "category_search";
+  mode: "trending" | "state_filtered" | "category_search" | "long_form";
 }> {
   const country = getCountryOption(params.country).code;
   const effectiveState = isIndiaRegion(country) ? getIndiaStateOption(params.indiaState) : null;
   const category = getCategoryOption(params.categoryId);
 
+  // 1. India State-specific feed (14-day rolling recency + viewCount)
   if (effectiveState && effectiveState.code !== "ALL") {
     const queryParts = [effectiveState.keyword, category.searchKeyword].filter(Boolean);
     const q = queryParts.join(" ");
-    const cacheKey = `feed:state:${country}:${effectiveState.code}:${category.id}:${params.pageToken ?? ""}`;
+    const publishedWindow = getRecentDaysIso(14).slice(0, 13); // hourly cache bucket
+    const cacheKey = `feed:state:${country}:${effectiveState.code}:${category.id}:${params.longForm ? "long" : "all"}:${publishedWindow}:${params.pageToken ?? ""}`;
 
     const searchData = await fetchYouTube<{
       items?: Array<{ id?: { videoId?: string } }>;
@@ -281,7 +290,9 @@ export async function fetchFeed(params: {
         regionCode: "IN",
         relevanceLanguage: effectiveState.language || undefined,
         q,
-        order: "relevance",
+        order: "viewCount",
+        publishedAfter: getRecentDaysIso(14),
+        videoDuration: params.longForm ? "long" : undefined,
         maxResults: "24",
         pageToken: params.pageToken
       },
@@ -298,6 +309,38 @@ export async function fetchFeed(params: {
     return { items, nextPageToken: searchData.nextPageToken, mode: "state_filtered" };
   }
 
+  // 2. Long-Form explicit mode uses videoDuration=long for rich 20m+ catalog
+  if (params.longForm) {
+    const countryOpt = getCountryOption(country);
+    const q = category.searchKeyword || "documentary podcast deep dive";
+    const cacheKey = `feed:long:${country}:${category.id}:${params.pageToken ?? ""}`;
+    const searchData = await fetchYouTube<{
+      items?: Array<{ id?: { videoId?: string } }>;
+      nextPageToken?: string;
+    }>(
+      "search",
+      {
+        part: "id",
+        type: "video",
+        regionCode: country,
+        relevanceLanguage: countryOpt.defaultLanguage,
+        q,
+        order: "viewCount",
+        publishedAfter: getRecentDaysIso(30),
+        videoDuration: "long",
+        maxResults: "24",
+        pageToken: params.pageToken
+      },
+      params.apiKey,
+      cacheKey,
+      900
+    );
+    const videoIds = (searchData.items ?? []).map((i) => i.id?.videoId ?? "").filter(Boolean);
+    const items = await hydrateVideosByIds(videoIds, params.apiKey);
+    return { items, nextPageToken: searchData.nextPageToken, mode: "long_form" };
+  }
+
+  // 3. Exact Country Trending (chart=mostPopular)
   try {
     const cacheKey = `feed:trending:${country}:${category.id}:${params.pageToken ?? ""}`;
     const trendingData = await fetchYouTube<{
@@ -343,6 +386,7 @@ export async function fetchFeed(params: {
           relevanceLanguage: countryOpt.defaultLanguage,
           q: category.searchKeyword || category.label,
           order: "viewCount",
+          publishedAfter: getRecentDaysIso(14),
           maxResults: "24",
           pageToken: params.pageToken
         },
@@ -359,21 +403,149 @@ export async function fetchFeed(params: {
   }
 }
 
+export async function fetchWorldTrending(params: {
+  categoryId: string;
+  pageTokens?: Record<string, string>;
+  longForm?: boolean;
+  apiKey: string;
+}): Promise<{
+  items: VideoItem[];
+  nextPageTokens: Record<string, string>;
+}> {
+  const category = getCategoryOption(params.categoryId);
+
+  if (params.longForm) {
+    const q = category.searchKeyword || "documentary science interview";
+    const results = await Promise.allSettled(
+      WORLD_REGIONS.map((region) =>
+        searchVideos({
+          q,
+          country: region,
+          indiaState: "ALL",
+          duration: "long",
+          order: "viewCount",
+          pageToken: params.pageTokens?.[region],
+          maxResults: 6,
+          apiKey: params.apiKey
+        }).then((res) => ({ region, ...res }))
+      )
+    );
+
+    const buckets: VideoItem[][] = [];
+    const nextTokens: Record<string, string> = {};
+    for (const r of results) {
+      if (r.status === "fulfilled" && r.value.items.length > 0) {
+        if (r.value.nextPageToken) nextTokens[r.value.region] = r.value.nextPageToken;
+        buckets.push(
+          r.value.items.map((v) => ({
+            ...v,
+            sourceCountry: r.value.region,
+            reasonLabel: r.value.region
+          }))
+        );
+      }
+    }
+    return { items: interleaveAndDedupe(buckets), nextPageTokens: nextTokens };
+  }
+
+  const results = await Promise.allSettled(
+    WORLD_REGIONS.map(async (region) => {
+      const token = params.pageTokens?.[region];
+      const cacheKey = `world:${region}:${category.id}:${token ?? ""}`;
+      try {
+        const data = await fetchYouTube<{
+          items?: RawVideoResource[];
+          nextPageToken?: string;
+        }>(
+          "videos",
+          {
+            part: "snippet,contentDetails,statistics,status",
+            chart: "mostPopular",
+            regionCode: region,
+            videoCategoryId: category.id !== "0" ? category.id : undefined,
+            maxResults: "8",
+            pageToken: token
+          },
+          params.apiKey,
+          cacheKey,
+          1800
+        );
+        const mapped = (data.items ?? []).map((raw) => ({
+          ...mapVideoResource(raw),
+          sourceCountry: region,
+          reasonLabel: region
+        }));
+        return { region, items: mapped, nextPageToken: data.nextPageToken };
+      } catch (err) {
+        if (err instanceof YouTubeApiError && category.id !== "0" && (err.status === 400 || err.status === 404)) {
+          const fallback = await fetchYouTube<{
+            items?: RawVideoResource[];
+            nextPageToken?: string;
+          }>(
+            "videos",
+            {
+              part: "snippet,contentDetails,statistics,status",
+              chart: "mostPopular",
+              regionCode: region,
+              maxResults: "8",
+              pageToken: token
+            },
+            params.apiKey,
+            `world:${region}:0:${token ?? ""}`,
+            1800
+          );
+          const mapped = (fallback.items ?? []).map((raw) => ({
+            ...mapVideoResource(raw),
+            sourceCountry: region,
+            reasonLabel: region
+          }));
+          return { region, items: mapped, nextPageToken: fallback.nextPageToken };
+        }
+        throw err;
+      }
+    })
+  );
+
+  const buckets: VideoItem[][] = [];
+  const nextTokens: Record<string, string> = {};
+  for (const r of results) {
+    if (r.status === "fulfilled" && r.value.items.length > 0) {
+      if (r.value.nextPageToken) nextTokens[r.value.region] = r.value.nextPageToken;
+      buckets.push(r.value.items);
+    }
+  }
+
+  const merged = interleaveAndDedupe(buckets);
+  const hydrated = await attachChannelAvatars(merged, params.apiKey);
+  return { items: hydrated, nextPageTokens: nextTokens };
+}
+
 export async function fetchForYouFeed(params: {
   country: string;
   indiaState: string;
   topics: string[];
   followedChannelIds: string[];
   onlyFollowed?: boolean;
+  longForm?: boolean;
+  topicPageTokens?: Record<string, string>;
+  fallbackPageToken?: string;
   apiKey: string;
-}): Promise<{ items: VideoItem[]; personalized: boolean }> {
+}): Promise<{
+  items: VideoItem[];
+  personalized: boolean;
+  nextTopicPageTokens: Record<string, string>;
+  nextFallbackPageToken?: string;
+}> {
   const country = getCountryOption(params.country).code;
   const uniqueChannels = Array.from(new Set(params.followedChannelIds.filter(Boolean))).slice(0, 6);
   const uniqueTopics = Array.from(new Set(params.topics.map((t) => t.trim()).filter(Boolean))).slice(0, 2);
 
   const buckets: VideoItem[][] = [];
+  const nextTopicPageTokens: Record<string, string> = {};
+  const isInitialLoad =
+    Object.keys(params.topicPageTokens ?? {}).length === 0 && !params.fallbackPageToken;
 
-  if (uniqueChannels.length > 0) {
+  if (uniqueChannels.length > 0 && isInitialLoad) {
     try {
       const channelsData = await fetchYouTube<{ items?: RawChannelResource[] }>(
         "channels",
@@ -409,13 +581,17 @@ export async function fetchForYouFeed(params: {
         buckets.push(followedVideos);
       }
     } catch {
-      // Non-fatal if channel uploads lookup fails
+      // Non-fatal
     }
   }
 
   if (params.onlyFollowed) {
-    const deduped = dedupeVideos(buckets.flat());
-    return { items: deduped, personalized: true };
+    return {
+      items: dedupeVideos(buckets.flat()),
+      personalized: true,
+      nextTopicPageTokens: {},
+      nextFallbackPageToken: undefined
+    };
   }
 
   if (uniqueTopics.length > 0) {
@@ -425,19 +601,24 @@ export async function fetchForYouFeed(params: {
           q: topic,
           country,
           indiaState: params.indiaState,
+          duration: params.longForm ? "long" : "any",
           order: "relevance",
+          pageToken: params.topicPageTokens?.[topic],
           maxResults: 12,
           apiKey: params.apiKey
-        })
+        }).then((res) => ({ topic, ...res }))
       )
     );
 
-    topicResults.forEach((res, idx) => {
+    for (const res of topicResults) {
       if (res.status === "fulfilled" && res.value.items.length > 0) {
-        const label = `Matched: ${uniqueTopics[idx]}`;
+        if (res.value.nextPageToken) {
+          nextTopicPageTokens[res.value.topic] = res.value.nextPageToken;
+        }
+        const label = `Matched: ${res.value.topic}`;
         buckets.push(res.value.items.map((v) => ({ ...v, reasonLabel: label })));
       }
-    });
+    }
   }
 
   if (buckets.length === 0) {
@@ -445,6 +626,8 @@ export async function fetchForYouFeed(params: {
       country,
       indiaState: params.indiaState,
       categoryId: "0",
+      pageToken: params.fallbackPageToken,
+      longForm: params.longForm,
       apiKey: params.apiKey
     });
     return {
@@ -452,11 +635,22 @@ export async function fetchForYouFeed(params: {
         ...v,
         reasonLabel: v.reasonLabel || `Trending in ${country}`
       })),
-      personalized: false
+      personalized: false,
+      nextTopicPageTokens: {},
+      nextFallbackPageToken: trending.nextPageToken
     };
   }
 
-  // Interleave buckets so users get a balanced mix of followed channels & topic matches
+  return {
+    items: interleaveAndDedupe(buckets).slice(0, 32),
+    personalized: true,
+    nextTopicPageTokens,
+    nextFallbackPageToken: undefined
+  };
+}
+
+function interleaveAndDedupe(buckets: VideoItem[][]): VideoItem[] {
+  if (buckets.length === 0) return [];
   const interleaved: VideoItem[] = [];
   const maxLen = Math.max(...buckets.map((b) => b.length));
   for (let i = 0; i < maxLen; i += 1) {
@@ -464,11 +658,7 @@ export async function fetchForYouFeed(params: {
       if (bucket[i]) interleaved.push(bucket[i]);
     }
   }
-
-  return {
-    items: dedupeVideos(interleaved).slice(0, 32),
-    personalized: true
-  };
+  return dedupeVideos(interleaved);
 }
 
 function dedupeVideos(videos: VideoItem[]): VideoItem[] {

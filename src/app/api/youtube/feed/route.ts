@@ -1,13 +1,40 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fetchFeed, resolveApiKey, YouTubeApiError } from "@/lib/youtube-server";
+import {
+  fetchFeed,
+  fetchWorldTrending,
+  resolveApiKey,
+  YouTubeApiError
+} from "@/lib/youtube-server";
 
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = request.nextUrl;
-    const apiKey = resolveApiKey(request.headers.get("x-yt-api-key"));
+    const apiKey = resolveApiKey();
+    const isWorld = searchParams.get("world") === "1";
+    const categoryId = searchParams.get("categoryId") || "0";
+    const longForm = searchParams.get("longForm") === "1";
+
+    if (isWorld) {
+      const tokensRaw = searchParams.get("worldTokens");
+      let pageTokens: Record<string, string> | undefined;
+      if (tokensRaw) {
+        try {
+          pageTokens = JSON.parse(tokensRaw) as Record<string, string>;
+        } catch {
+          pageTokens = undefined;
+        }
+      }
+      const result = await fetchWorldTrending({
+        categoryId,
+        pageTokens,
+        longForm,
+        apiKey
+      });
+      return NextResponse.json(result);
+    }
+
     const country = searchParams.get("country") || "IN";
     const indiaState = searchParams.get("state") || "ALL";
-    const categoryId = searchParams.get("categoryId") || "0";
     const pageToken = searchParams.get("pageToken") || undefined;
 
     const result = await fetchFeed({
@@ -15,6 +42,7 @@ export async function GET(request: NextRequest) {
       indiaState,
       categoryId,
       pageToken,
+      longForm,
       apiKey
     });
 

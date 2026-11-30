@@ -12,7 +12,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const apiKey = resolveApiKey(request.headers.get("x-yt-api-key"));
+    const apiKey = resolveApiKey();
     const pageToken = searchParams.get("pageToken") || undefined;
     const result = await fetchChannelPage(id, apiKey, pageToken);
     return NextResponse.json(result);

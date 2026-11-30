@@ -7,11 +7,14 @@ interface ForYouBody {
   topics?: string[];
   followedChannelIds?: string[];
   onlyFollowed?: boolean;
+  longForm?: boolean;
+  topicPageTokens?: Record<string, string>;
+  fallbackPageToken?: string;
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const apiKey = resolveApiKey(request.headers.get("x-yt-api-key"));
+    const apiKey = resolveApiKey();
     const body = (await request.json().catch(() => ({}))) as ForYouBody;
 
     const result = await fetchForYouFeed({
@@ -20,6 +23,9 @@ export async function POST(request: NextRequest) {
       topics: Array.isArray(body.topics) ? body.topics : [],
       followedChannelIds: Array.isArray(body.followedChannelIds) ? body.followedChannelIds : [],
       onlyFollowed: Boolean(body.onlyFollowed),
+      longForm: Boolean(body.longForm),
+      topicPageTokens: body.topicPageTokens,
+      fallbackPageToken: body.fallbackPageToken,
       apiKey
     });
 

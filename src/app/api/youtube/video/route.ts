@@ -11,7 +11,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const apiKey = resolveApiKey(request.headers.get("x-yt-api-key"));
+    const apiKey = resolveApiKey();
     const result = await fetchVideoDetails(id, apiKey);
     return NextResponse.json(result);
   } catch (error) {

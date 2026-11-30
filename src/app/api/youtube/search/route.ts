@@ -12,7 +12,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const apiKey = resolveApiKey(request.headers.get("x-yt-api-key"));
+    const apiKey = resolveApiKey();
     const result = await searchVideos({
       q,
       country: searchParams.get("country") || "IN",
