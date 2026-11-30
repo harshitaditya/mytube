@@ -5,6 +5,7 @@ export interface VideoItem {
   thumbnailUrl: string;
   channelId: string;
   channelTitle: string;
+  channelAvatarUrl?: string;
   publishedAt: string;
   durationIso?: string;
   durationSeconds?: number;

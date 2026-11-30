@@ -8,7 +8,7 @@ import {
 import type { ChannelItem, PlaylistItem, VideoItem } from "@/types/youtube";
 
 const YT_BASE = "https://www.googleapis.com/youtube/v3";
-const MAX_CACHE_ENTRIES = 250;
+const MAX_CACHE_ENTRIES = 300;
 
 interface CacheEntry {
   expiresAt: number;
@@ -32,7 +32,7 @@ export function resolveApiKey(headerKey?: string | null): string {
   const key = headerKey?.trim() || process.env.YOUTUBE_API_KEY?.trim() || "";
   if (!key) {
     throw new YouTubeApiError(
-      "Missing YouTube API key. Add YOUTUBE_API_KEY in .env.local or save a personal key in Library -> Settings.",
+      "Missing YouTube API key. Add YOUTUBE_API_KEY in Railway Variables / .env.local or save a personal key in Library -> API Settings.",
       400,
       "MISSING_API_KEY"
     );
@@ -92,7 +92,7 @@ async function fetchYouTube<T>(
 
     if (reason === "quotaExceeded" || reason === "dailyLimitExceeded") {
       throw new YouTubeApiError(
-        "YouTube API daily quota exceeded. Try again later or set your own YouTube API key in Library -> Settings.",
+        "YouTube API daily quota exceeded. Try again later or set your own YouTube API key in Library -> API Settings.",
         429,
         "QUOTA_EXCEEDED"
       );
@@ -119,13 +119,17 @@ interface RawThumbnailSet {
 
 function pickThumbnail(thumbs?: RawThumbnailSet): string {
   return (
+    thumbs?.maxres?.url ||
+    thumbs?.standard?.url ||
     thumbs?.high?.url ||
     thumbs?.medium?.url ||
-    thumbs?.standard?.url ||
-    thumbs?.maxres?.url ||
     thumbs?.default?.url ||
     ""
   );
+}
+
+function pickAvatarThumbnail(thumbs?: RawThumbnailSet): string {
+  return thumbs?.medium?.url || thumbs?.default?.url || thumbs?.high?.url || "";
 }
 
 interface RawVideoResource {
@@ -176,6 +180,51 @@ function mapVideoResource(item: RawVideoResource): VideoItem {
   };
 }
 
+async function attachChannelAvatars(videos: VideoItem[], apiKey: string): Promise<VideoItem[]> {
+  const uniqueChannelIds = Array.from(new Set(videos.map((v) => v.channelId).filter(Boolean)));
+  if (uniqueChannelIds.length === 0) return videos;
+
+  const avatarMap = new Map<string, string>();
+  const uncachedIds: string[] = [];
+
+  for (const chId of uniqueChannelIds) {
+    const cachedAvatar = getCached<string>(`ch:avatar:${chId}`);
+    if (cachedAvatar !== null) {
+      avatarMap.set(chId, cachedAvatar);
+    } else {
+      uncachedIds.push(chId);
+    }
+  }
+
+  if (uncachedIds.length > 0) {
+    try {
+      const batch = uncachedIds.slice(0, 50);
+      const data = await fetchYouTube<{
+        items?: Array<{ id: string; snippet?: { thumbnails?: RawThumbnailSet } }>;
+      }>(
+        "channels",
+        {
+          part: "snippet",
+          id: batch.join(",")
+        },
+        apiKey
+      );
+      for (const ch of data.items ?? []) {
+        const avatarUrl = pickAvatarThumbnail(ch.snippet?.thumbnails);
+        avatarMap.set(ch.id, avatarUrl);
+        setCached(`ch:avatar:${ch.id}`, avatarUrl, 3600);
+      }
+    } catch {
+      // Non-fatal: cards render initials fallback if avatar batch fails
+    }
+  }
+
+  return videos.map((video) => ({
+    ...video,
+    channelAvatarUrl: avatarMap.get(video.channelId) || video.channelAvatarUrl
+  }));
+}
+
 export async function hydrateVideosByIds(ids: string[], apiKey: string): Promise<VideoItem[]> {
   const uniqueIds = Array.from(new Set(ids.filter(Boolean))).slice(0, 50);
   if (uniqueIds.length === 0) return [];
@@ -196,7 +245,8 @@ export async function hydrateVideosByIds(ids: string[], apiKey: string): Promise
   for (const item of data.items ?? []) {
     byId.set(item.id, mapVideoResource(item));
   }
-  return uniqueIds.map((id) => byId.get(id)).filter((v): v is VideoItem => Boolean(v));
+  const ordered = uniqueIds.map((id) => byId.get(id)).filter((v): v is VideoItem => Boolean(v));
+  return attachChannelAvatars(ordered, apiKey);
 }
 
 export async function fetchFeed(params: {
@@ -264,8 +314,12 @@ export async function fetchFeed(params: {
       900
     );
 
+    const items = await attachChannelAvatars(
+      (trendingData.items ?? []).map(mapVideoResource),
+      params.apiKey
+    );
     return {
-      items: (trendingData.items ?? []).map(mapVideoResource),
+      items,
       nextPageToken: trendingData.nextPageToken,
       mode: "trending"
     };
@@ -390,7 +444,7 @@ function mapChannelResource(item: RawChannelResource): ChannelItem {
     title: item.snippet?.title ?? "Unknown Channel",
     description: item.snippet?.description ?? "",
     customUrl: item.snippet?.customUrl,
-    thumbnailUrl: pickThumbnail(item.snippet?.thumbnails),
+    thumbnailUrl: pickAvatarThumbnail(item.snippet?.thumbnails),
     bannerUrl: item.brandingSettings?.image?.bannerExternalUrl,
     subscriberCount: item.statistics?.subscriberCount ? Number(item.statistics.subscriberCount) : undefined,
     videoCount: item.statistics?.videoCount ? Number(item.statistics.videoCount) : undefined,
