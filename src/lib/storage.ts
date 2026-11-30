@@ -1,0 +1,153 @@
+import { isIndiaRegion } from "@/lib/regions";
+import { DEFAULT_UNSLOP_SETTINGS } from "@/lib/unslop";
+import type {
+  BlockedChannel,
+  FollowedChannel,
+  RegionPreference,
+  UnslopSettings,
+  VideoItem
+} from "@/types/youtube";
+
+const KEYS = {
+  region: "mytube:region",
+  unslop: "mytube:unslop",
+  watchLater: "mytube:watch_later",
+  history: "mytube:history",
+  followed: "mytube:followed_channels",
+  blocked: "mytube:blocked_channels",
+  apiKey: "mytube:custom_api_key"
+} as const;
+
+export const STORAGE_EVENT = "mytube:storage";
+
+function readJson<T>(key: string, fallback: T): T {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson<T>(key: string, value: T): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+    window.dispatchEvent(new Event(STORAGE_EVENT));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getRegionPreference(): RegionPreference {
+  const saved = readJson<RegionPreference>(KEYS.region, {
+    country: "IN",
+    indiaState: "ALL"
+  });
+  return {
+    country: saved.country || "IN",
+    indiaState: isIndiaRegion(saved.country || "IN") ? saved.indiaState || "ALL" : "ALL"
+  };
+}
+
+export function saveRegionPreference(pref: RegionPreference): RegionPreference {
+  const normalized: RegionPreference = {
+    country: pref.country.toUpperCase(),
+    indiaState: isIndiaRegion(pref.country) ? pref.indiaState.toUpperCase() : "ALL"
+  };
+  writeJson(KEYS.region, normalized);
+  return normalized;
+}
+
+export function getUnslopSettings(): UnslopSettings {
+  return { ...DEFAULT_UNSLOP_SETTINGS, ...readJson<Partial<UnslopSettings>>(KEYS.unslop, {}) };
+}
+
+export function saveUnslopSettings(settings: UnslopSettings): void {
+  writeJson(KEYS.unslop, settings);
+}
+
+export function getWatchLater(): VideoItem[] {
+  return readJson<VideoItem[]>(KEYS.watchLater, []);
+}
+
+export function toggleWatchLater(video: VideoItem): { items: VideoItem[]; saved: boolean } {
+  const current = getWatchLater();
+  const exists = current.some((item) => item.id === video.id);
+  const next = exists ? current.filter((item) => item.id !== video.id) : [video, ...current];
+  writeJson(KEYS.watchLater, next);
+  return { items: next, saved: !exists };
+}
+
+export function getWatchHistory(): VideoItem[] {
+  return readJson<VideoItem[]>(KEYS.history, []);
+}
+
+export function recordWatchHistory(video: VideoItem): void {
+  const current = getWatchHistory().filter((item) => item.id !== video.id);
+  writeJson(KEYS.history, [video, ...current].slice(0, 60));
+}
+
+export function clearWatchHistory(): void {
+  writeJson(KEYS.history, []);
+}
+
+export function getFollowedChannels(): FollowedChannel[] {
+  return readJson<FollowedChannel[]>(KEYS.followed, []);
+}
+
+export function toggleFollowChannel(channel: {
+  id: string;
+  title: string;
+  thumbnailUrl?: string;
+}): { items: FollowedChannel[]; following: boolean } {
+  const current = getFollowedChannels();
+  const exists = current.some((item) => item.id === channel.id);
+  const next = exists
+    ? current.filter((item) => item.id !== channel.id)
+    : [
+        {
+          id: channel.id,
+          title: channel.title,
+          thumbnailUrl: channel.thumbnailUrl ?? "",
+          followedAt: new Date().toISOString()
+        },
+        ...current
+      ];
+  writeJson(KEYS.followed, next);
+  return { items: next, following: !exists };
+}
+
+export function getBlockedChannels(): BlockedChannel[] {
+  return readJson<BlockedChannel[]>(KEYS.blocked, []);
+}
+
+export function blockChannel(channel: { id: string; title: string }): BlockedChannel[] {
+  const current = getBlockedChannels().filter((item) => item.id !== channel.id);
+  const next = [{ id: channel.id, title: channel.title, blockedAt: new Date().toISOString() }, ...current];
+  writeJson(KEYS.blocked, next);
+  return next;
+}
+
+export function unblockChannel(channelId: string): BlockedChannel[] {
+  const next = getBlockedChannels().filter((item) => item.id !== channelId);
+  writeJson(KEYS.blocked, next);
+  return next;
+}
+
+export function getCustomApiKey(): string {
+  if (typeof window === "undefined") return "";
+  return window.localStorage.getItem(KEYS.apiKey) ?? "";
+}
+
+export function saveCustomApiKey(apiKey: string): void {
+  if (typeof window === "undefined") return;
+  const trimmed = apiKey.trim();
+  if (trimmed) {
+    window.localStorage.setItem(KEYS.apiKey, trimmed);
+  } else {
+    window.localStorage.removeItem(KEYS.apiKey);
+  }
+  window.dispatchEvent(new Event(STORAGE_EVENT));
+}

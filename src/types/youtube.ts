@@ -1,0 +1,84 @@
+export interface VideoItem {
+  id: string;
+  title: string;
+  description: string;
+  thumbnailUrl: string;
+  channelId: string;
+  channelTitle: string;
+  publishedAt: string;
+  durationIso?: string;
+  durationSeconds?: number;
+  viewCount?: number;
+  likeCount?: number;
+  liveBroadcastContent?: "live" | "upcoming" | "none";
+  embeddable?: boolean;
+  blockedRegions?: string[];
+  allowedRegions?: string[];
+}
+
+export interface ChannelItem {
+  id: string;
+  title: string;
+  description: string;
+  customUrl?: string;
+  thumbnailUrl: string;
+  bannerUrl?: string;
+  subscriberCount?: number;
+  videoCount?: number;
+  viewCount?: number;
+  uploadsPlaylistId?: string;
+}
+
+export interface PlaylistItem {
+  id: string;
+  title: string;
+  description: string;
+  thumbnailUrl: string;
+  channelId: string;
+  channelTitle: string;
+  itemCount?: number;
+}
+
+export interface UnslopSettings {
+  hideShorts: boolean;
+  hideClickbait: boolean;
+  hideRegionBlocked: boolean;
+  focusMode: boolean;
+}
+
+export interface RegionPreference {
+  country: string;
+  indiaState: string;
+}
+
+export interface CountryOption {
+  code: string;
+  name: string;
+  defaultLanguage: string;
+}
+
+export interface IndiaStateOption {
+  code: string;
+  name: string;
+  language: string;
+  keyword: string;
+}
+
+export interface CategoryOption {
+  id: string;
+  label: string;
+  searchKeyword: string;
+}
+
+export interface FollowedChannel {
+  id: string;
+  title: string;
+  thumbnailUrl: string;
+  followedAt: string;
+}
+
+export interface BlockedChannel {
+  id: string;
+  title: string;
+  blockedAt: string;
+}
