@@ -125,12 +125,12 @@ export function VideoCard({
               {video.title}
             </Link>
 
-            <div className="flex shrink-0 items-center gap-0.5 opacity-90 sm:opacity-0 sm:transition sm:group-hover:opacity-100">
+            <div className="flex shrink-0 items-center gap-0.5 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:transition [@media(hover:hover)]:group-hover:opacity-100">
               <button
                 type="button"
                 title={isSaved ? "Remove from Watch Later" : "Save to Watch Later"}
                 onClick={() => onToggleWatchLater(video)}
-                className="rounded-full p-1 text-muted transition hover:bg-elevated hover:text-ink"
+                className="rounded-full p-1.5 text-muted transition hover:bg-elevated hover:text-ink"
               >
                 {isSaved ? (
                   <BookmarkCheck className="h-3.5 w-3.5 text-accent" />
@@ -143,7 +143,7 @@ export function VideoCard({
                   type="button"
                   title={`Block ${video.channelTitle}`}
                   onClick={() => onBlockChannel({ id: video.channelId, title: video.channelTitle })}
-                  className="rounded-full p-1 text-muted transition hover:bg-elevated hover:text-accent"
+                  className="rounded-full p-1.5 text-muted transition hover:bg-elevated hover:text-accent"
                 >
                   <Ban className="h-3.5 w-3.5" />
                 </button>

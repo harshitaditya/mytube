@@ -21,6 +21,8 @@ import { COUNTRIES, getCountryOption, getIndiaStateOption, isIndiaRegion } from 
 import { recordSearchQuery, saveRegionPreference } from "@/lib/storage";
 import type { UnslopSettings } from "@/types/youtube";
 
+export const MOBILE_DRAWER_EVENT = "mytube:toggle-mobile-drawer";
+
 interface SuggestionItem {
   id: string;
   label: string;
@@ -249,6 +251,14 @@ export function Navbar() {
     });
   };
 
+  const handleMenuClick = () => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      window.dispatchEvent(new Event(MOBILE_DRAWER_EVENT));
+    } else {
+      handleToggleSidebar();
+    }
+  };
+
   const unslopFlags: Array<{ key: keyof UnslopSettings; label: string }> = [
     { key: "hideShorts", label: "Hide Shorts (<= 65s)" },
     { key: "hideClickbait", label: "Hide clickbait / slop titles" },
@@ -260,14 +270,14 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-canvas/95 backdrop-blur">
-      <div className="mx-auto flex max-w-[1640px] flex-wrap items-center justify-between gap-3 px-4 py-2">
+      <div className="mx-auto flex max-w-[1800px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-6">
         {/* Left: Hamburger + Red Play Badge + MyTube */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 sm:gap-3">
           <button
             type="button"
-            onClick={handleToggleSidebar}
-            aria-label="Toggle guide"
-            className="hidden h-9 w-9 items-center justify-center rounded-full text-ink transition hover:bg-elevated md:inline-flex"
+            onClick={handleMenuClick}
+            aria-label="Toggle navigation menu"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-full text-ink transition hover:bg-elevated"
           >
             <Menu className="h-5 w-5" />
           </button>
@@ -276,24 +286,26 @@ export function Navbar() {
             <span className="inline-flex h-6 w-8 items-center justify-center rounded-md bg-accent text-white">
               <Play className="h-3.5 w-3.5 fill-current" />
             </span>
-            <span className="text-lg font-bold tracking-tight text-white">MyTube</span>
-            <span className="ml-0.5 text-[11px] font-medium text-muted">{region.country}</span>
+            <span className="text-base font-bold tracking-tight text-white sm:text-lg">MyTube</span>
+            <span className="hidden text-[11px] font-medium text-muted sm:inline">
+              {region.country}
+            </span>
           </Link>
         </div>
 
         {/* Center: YouTube Split Pill Search Bar + AI Smart Discovery */}
         <div
           ref={searchRef}
-          className="relative order-3 flex w-full items-center gap-2 sm:order-2 sm:mx-auto sm:flex-1 sm:max-w-2xl"
+          className="relative order-3 flex w-full items-center gap-1.5 sm:gap-2 md:order-2 md:mx-auto md:flex-1 md:max-w-2xl"
         >
           <form
             onSubmit={(e) => {
               e.preventDefault();
               executeSearch(query);
             }}
-            className="flex flex-1 items-center"
+            className="flex min-w-0 flex-1 items-center"
           >
-            <div className="relative flex flex-1 items-center">
+            <div className="relative flex min-w-0 flex-1 items-center">
               <input
                 type="text"
                 value={query}
@@ -306,10 +318,10 @@ export function Navbar() {
                 onKeyDown={handleKeyDown}
                 placeholder={
                   aiMode
-                    ? "Describe what to watch (e.g. '30m relaxing Japan rail doc')..."
+                    ? "Ask AI (e.g. '30m relaxing Japan rail doc')..."
                     : "Search"
                 }
-                className="h-10 w-full rounded-l-full border border-border bg-[#121212] pl-4 pr-9 text-sm text-ink placeholder:text-[#888888] focus:border-[#3ea6ff] focus:outline-none"
+                className="h-9 w-full min-w-0 rounded-l-full border border-border bg-[#121212] pl-3.5 pr-8 text-sm text-ink placeholder:text-[#888888] focus:border-[#3ea6ff] focus:outline-none sm:h-10 sm:pl-4 sm:pr-9"
               />
               {query && (
                 <button
@@ -320,7 +332,7 @@ export function Navbar() {
                     setLiveSuggestions([]);
                     setSearchFocused(true);
                   }}
-                  className="absolute right-2.5 rounded-full p-1 text-muted hover:text-ink"
+                  className="absolute right-2 rounded-full p-1 text-muted hover:text-ink"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -330,7 +342,7 @@ export function Navbar() {
               type="submit"
               disabled={aiDiscovering}
               aria-label="Search"
-              className="inline-flex h-10 w-16 items-center justify-center rounded-r-full border border-l-0 border-border bg-[#222222] text-ink transition hover:bg-elevated disabled:opacity-60"
+              className="inline-flex h-9 w-12 shrink-0 items-center justify-center rounded-r-full border border-l-0 border-border bg-[#222222] text-ink transition hover:bg-elevated disabled:opacity-60 sm:h-10 sm:w-16"
             >
               {aiDiscovering ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -347,18 +359,18 @@ export function Navbar() {
               setSearchFocused(false);
             }}
             title="Toggle AI Natural-Language Discovery Search"
-            className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition ${
+            className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition sm:h-10 sm:px-3.5 ${
               aiMode
                 ? "border-accent bg-accent text-white"
                 : "border-border bg-elevated text-ink hover:bg-[#383838]"
             }`}
           >
             <Sparkles className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">Ask AI</span>
+            <span className="hidden sm:inline">Ask AI</span>
           </button>
 
           {searchFocused && suggestions.length > 0 && (
-            <div className="absolute left-0 right-16 top-11 z-50 overflow-hidden rounded-xl border border-border bg-menu py-2 shadow-2xl">
+            <div className="absolute left-0 right-0 top-10 z-50 overflow-hidden rounded-xl border border-border bg-menu py-2 shadow-2xl sm:top-11">
               {suggestions.map((item, idx) => {
                 const highlighted = idx === activeIndex;
                 return (
@@ -368,7 +380,7 @@ export function Navbar() {
                       e.preventDefault();
                       handleSelectItem(item);
                     }}
-                    className={`flex cursor-pointer items-center justify-between gap-2 px-4 py-2 text-xs transition ${
+                    className={`flex cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-xs transition sm:px-4 sm:py-2 ${
                       highlighted ? "bg-[#383838] text-white" : "text-ink hover:bg-[#383838]"
                     }`}
                   >
@@ -410,15 +422,15 @@ export function Navbar() {
         </div>
 
         {/* Right: Country + Unslop Controls */}
-        <div className="order-2 flex items-center gap-2 sm:order-3">
-          <label className="flex h-9 items-center gap-1.5 rounded-full border border-border bg-elevated px-3 text-xs text-ink">
-            <Globe className="h-3.5 w-3.5 text-muted" />
+        <div className="order-2 flex items-center gap-1.5 sm:gap-2 md:order-3">
+          <label className="flex h-9 items-center gap-1 rounded-full border border-border bg-elevated px-2.5 text-xs text-ink sm:gap-1.5 sm:px-3">
+            <Globe className="h-3.5 w-3.5 shrink-0 text-muted" />
             <span className="sr-only">Country</span>
             <select
               aria-label="Country"
               value={region.country}
               onChange={(e) => handleCountryChange(e.target.value)}
-              className="bg-transparent text-xs font-medium text-ink focus:outline-none"
+              className="max-w-[78px] truncate bg-transparent text-xs font-medium text-ink focus:outline-none sm:max-w-none"
             >
               {COUNTRIES.map((c) => (
                 <option key={c.code} value={c.code} className="bg-menu text-ink">
@@ -432,14 +444,15 @@ export function Navbar() {
             <button
               type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-xs font-medium text-ink transition hover:bg-[#383838]"
+              aria-label="Unslop filters"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-elevated px-2.5 text-xs font-medium text-ink transition hover:bg-[#383838] sm:px-3.5"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>Unslop</span>
+              <span className="hidden xs:inline sm:inline">Unslop</span>
             </button>
 
             {menuOpen && (
-              <div className="absolute right-0 mt-2 w-64 rounded-xl border border-border bg-menu p-3 shadow-2xl">
+              <div className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border bg-menu p-3 shadow-2xl">
                 <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted">
                   Filters &amp; Privacy
                 </p>
@@ -447,14 +460,14 @@ export function Navbar() {
                   {unslopFlags.map((flag) => (
                     <label
                       key={flag.key}
-                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg p-1.5 hover:bg-elevated"
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg p-2 hover:bg-elevated"
                     >
                       <span>{flag.label}</span>
                       <input
                         type="checkbox"
                         checked={unslop[flag.key]}
                         onChange={() => handleToggleUnslopSetting(flag.key)}
-                        className="accent-accent"
+                        className="h-4 w-4 accent-accent"
                       />
                     </label>
                   ))}

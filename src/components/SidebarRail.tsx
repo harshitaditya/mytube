@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
 import {
   Ban,
   Bookmark,
@@ -9,15 +10,29 @@ import {
   Globe,
   History,
   Home,
+  Play,
   Radio,
-  Tv
+  Tv,
+  X
 } from "lucide-react";
+import { MOBILE_DRAWER_EVENT } from "@/components/Navbar";
 import { useLibraryState } from "@/hooks/useLibraryState";
 
 export function SidebarRail() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { sidebarCollapsed } = useLibraryState();
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  useEffect(() => {
+    const toggle = () => setMobileOpen((prev) => !prev);
+    window.addEventListener(MOBILE_DRAWER_EVENT, toggle);
+    return () => window.removeEventListener(MOBILE_DRAWER_EVENT, toggle);
+  }, []);
+
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [pathname, searchParams]);
 
   const homeTab = searchParams.get("tab") || "for_you";
   const libraryTab = searchParams.get("tab") || "watch_later";
@@ -87,6 +102,7 @@ export function SidebarRail() {
 
   return (
     <>
+      {/* Desktop Collapsible Rail */}
       <aside
         className={`hidden shrink-0 flex-col border-r border-border bg-canvas px-2 py-3 transition-all md:flex ${
           sidebarCollapsed ? "w-[72px]" : "w-[232px]"
@@ -145,20 +161,94 @@ export function SidebarRail() {
         </nav>
       </aside>
 
-      {/* Mobile Bottom Bar */}
-      <nav className="fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-border bg-canvas/95 py-2 backdrop-blur md:hidden">
+      {/* Mobile Slide-Over Drawer */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <div
+            onClick={() => setMobileOpen(false)}
+            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
+          />
+          <aside className="relative z-10 flex h-full w-64 max-w-[80vw] flex-col border-r border-border bg-canvas p-4 overflow-y-auto">
+            <div className="mb-4 flex items-center justify-between">
+              <Link
+                href="/"
+                onClick={() => setMobileOpen(false)}
+                className="flex items-center gap-1.5 text-ink"
+              >
+                <span className="inline-flex h-6 w-8 items-center justify-center rounded-md bg-accent text-white">
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                </span>
+                <span className="text-base font-bold text-white">MyTube</span>
+              </Link>
+              <button
+                type="button"
+                aria-label="Close menu"
+                onClick={() => setMobileOpen(false)}
+                className="rounded-full p-1.5 text-muted hover:bg-elevated hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <nav className="space-y-1">
+              {primaryLinks.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.label}
+                    href={item.href}
+                    onClick={() => setMobileOpen(false)}
+                    className={`flex items-center gap-3.5 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                      item.active ? "bg-elevated text-white" : "text-ink hover:bg-elevated/70"
+                    }`}
+                  >
+                    <Icon className="h-5 w-5 shrink-0" />
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+
+            <div className="my-3 border-t border-border" />
+            <p className="px-3 pb-1.5 text-xs font-semibold uppercase tracking-wider text-muted">
+              You
+            </p>
+            <nav className="space-y-1">
+              {libraryLinks.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <Link
+                    key={item.label}
+                    href={item.href}
+                    onClick={() => setMobileOpen(false)}
+                    className={`flex items-center gap-3.5 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                      item.active ? "bg-elevated text-white" : "text-ink hover:bg-elevated/70"
+                    }`}
+                  >
+                    <Icon className="h-5 w-5 shrink-0" />
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+          </aside>
+        </div>
+      )}
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-border bg-canvas/95 pt-1.5 pb-[calc(0.4rem+env(safe-area-inset-bottom))] backdrop-blur md:hidden">
         {[primaryLinks[0], primaryLinks[1], primaryLinks[2], primaryLinks[3], libraryLinks[1]].map((item) => {
           const Icon = item.icon;
           return (
             <Link
               key={item.label}
               href={item.href}
-              className={`flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] font-medium ${
+              className={`flex min-w-[52px] flex-col items-center gap-0.5 px-1.5 py-1 text-[10px] font-medium ${
                 item.active ? "text-white" : "text-muted"
               }`}
             >
               <Icon className="h-4 w-4" />
-              <span>{item.shortLabel}</span>
+              <span className="truncate">{item.shortLabel}</span>
             </Link>
           );
         })}

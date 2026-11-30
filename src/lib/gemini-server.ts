@@ -1,7 +1,15 @@
-import { GoogleGenAI } from "@google/genai";
+import { createPartFromUri, GoogleGenAI } from "@google/genai";
+import { formatDuration } from "@/lib/format";
+import { hydrateVideosByIds, resolveApiKey } from "@/lib/youtube-server";
 import type { AiChapter, AiVerdict } from "@/types/youtube";
 
-const GEMINI_MODEL = "gemini-4-hydrogen";
+const MODEL_CHAIN = [
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-2.5-flash",
+  "gemini-4-hydrogen"
+] as const;
+
 const aiCache = new Map<string, { expiresAt: number; data: unknown }>();
 
 export class GeminiApiError extends Error {
@@ -42,7 +50,7 @@ function getAiCached<T>(key: string): T | null {
 }
 
 function setAiCached(key: string, data: unknown, ttlSeconds = 3600): void {
-  if (aiCache.size >= 200) {
+  if (aiCache.size >= 250) {
     const oldest = aiCache.keys().next().value;
     if (oldest) aiCache.delete(oldest);
   }
@@ -95,6 +103,102 @@ function parseTimestampToSeconds(timeStr: string): number {
   return 0;
 }
 
+async function callWithVideoFallback(
+  ai: GoogleGenAI,
+  videoId: string,
+  prompt: string
+): Promise<{ text: string; fromMetadataFallback: boolean }> {
+  const videoUri = `https://www.youtube.com/watch?v=${videoId}`;
+  let lastError: unknown = null;
+
+  // 1. Try v1beta interactions.create with YouTube video URI across model chain
+  for (const model of MODEL_CHAIN) {
+    try {
+      const interaction = (await ai.interactions.create({
+        model,
+        input: [
+          { type: "text", text: prompt },
+          { type: "video", uri: videoUri }
+        ]
+      })) as {
+        output_text?: string;
+        outputs?: Array<{ type?: string; text?: string }>;
+      };
+      const text = extractInteractionText(interaction);
+      if (text) return { text, fromMetadataFallback: false };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  // 2. Fallback to v1beta models.generateContent with createPartFromUri
+  for (const model of ["gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.6-flash"]) {
+    try {
+      const res = await ai.models.generateContent({
+        model,
+        contents: [createPartFromUri(videoUri, "video/mp4"), prompt]
+      });
+      const text = res.text?.trim() ?? "";
+      if (text) return { text, fromMetadataFallback: false };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  // 3. Metadata fallback if direct YouTube stream access is blocked/restricted
+  try {
+    const ytKey = resolveApiKey();
+    const [video] = await hydrateVideosByIds([videoId], ytKey);
+    if (video) {
+      const metaPrompt = `Note: Direct video stream could not be loaded for this YouTube video, so answer strictly using its official YouTube metadata below (do not invent unseen details).
+Title: ${video.title}
+Channel: ${video.channelTitle}
+Duration: ${formatDuration(video.durationSeconds) || "Unknown"}
+Description:
+${video.description.slice(0, 3000)}
+
+Task:
+${prompt}`;
+
+      for (const model of MODEL_CHAIN) {
+        try {
+          const res = await ai.models.generateContent({
+            model,
+            contents: metaPrompt
+          });
+          const text = res.text?.trim() ?? "";
+          if (text) return { text, fromMetadataFallback: true };
+        } catch (err) {
+          lastError = err;
+        }
+      }
+    }
+  } catch (err) {
+    lastError = err;
+  }
+
+  const msg = lastError instanceof Error ? lastError.message : "Gemini video analysis failed.";
+  throw new GeminiApiError(msg, 502, "GEMINI_CALL_FAILED");
+}
+
+async function callTextWithFallback(ai: GoogleGenAI, prompt: string): Promise<string> {
+  let lastError: unknown = null;
+  for (const model of MODEL_CHAIN) {
+    try {
+      const res = await ai.models.generateContent({
+        model,
+        contents: prompt
+      });
+      const text = res.text?.trim() ?? "";
+      if (text) return text;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  const msg = lastError instanceof Error ? lastError.message : "Gemini request failed.";
+  throw new GeminiApiError(msg, 502, "GEMINI_CALL_FAILED");
+}
+
 export async function analyzeYouTubeVideo(params: {
   videoId: string;
   mode: "summary" | "verdict" | "ask";
@@ -106,6 +210,7 @@ export async function analyzeYouTubeVideo(params: {
   chapters?: AiChapter[];
   verdict?: AiVerdict;
   answer?: string;
+  fromMetadataFallback?: boolean;
 }> {
   const apiKey = resolveGeminiKey();
   const lang = params.language || "english";
@@ -126,8 +231,8 @@ export async function analyzeYouTubeVideo(params: {
     if (hit) return hit;
   }
 
-  const ai = new GoogleGenAI({ apiKey });
-  const videoUri = `https://www.youtube.com/watch?v=${params.videoId}`;
+  // v1beta is required for YouTube video inputs in @google/genai
+  const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
 
   let prompt = "";
   if (params.mode === "summary") {
@@ -140,7 +245,7 @@ Analyze this YouTube video and return ONLY valid JSON with this exact shape:
     { "time": "00:00", "label": "Topic covered here" }
   ]
 }
-Include 4 to 6 accurate chapters with MM:SS timestamps based on the actual video timeline.`;
+Include 4 to 6 accurate chapters with MM:SS timestamps based on the actual video timeline (if only metadata is available, leave chapters as []).`;
   } else if (params.mode === "verdict") {
     prompt = `${langNote}
 Evaluate whether this YouTube video actually delivers on its title without spoilers. Return ONLY valid JSON with this exact shape:
@@ -157,73 +262,59 @@ Answer this specific question about the YouTube video concisely and accurately (
 Question: ${q}`;
   }
 
-  try {
-    const interaction = (await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: [
-        { type: "text", text: prompt },
-        { type: "video", uri: videoUri }
-      ]
-    })) as {
-      output_text?: string;
-      outputs?: Array<{ type?: string; text?: string }>;
+  const { text, fromMetadataFallback } = await callWithVideoFallback(ai, params.videoId, prompt);
+
+  if (params.mode === "ask") {
+    return {
+      answer: fromMetadataFallback
+        ? `${text}\n\n(Note: Based on video title/description because direct video stream analysis was unavailable.)`
+        : text,
+      fromMetadataFallback
     };
+  }
 
-    const text = extractInteractionText(interaction);
-    if (!text) {
-      throw new GeminiApiError("Gemini returned an empty response.", 502, "EMPTY_AI_RESPONSE");
-    }
+  if (params.mode === "summary") {
+    const parsed = parseJsonObject<{
+      summary?: string;
+      takeaways?: string[];
+      chapters?: Array<{ time?: string; label?: string }>;
+    }>(text);
 
-    if (params.mode === "ask") {
-      return { answer: text };
-    }
+    const chapters: AiChapter[] = Array.isArray(parsed?.chapters)
+      ? parsed.chapters
+          .filter((c) => c?.time && c?.label)
+          .map((c) => ({
+            time: String(c.time),
+            seconds: parseTimestampToSeconds(String(c.time)),
+            label: String(c.label)
+          }))
+      : [];
 
-    if (params.mode === "summary") {
-      const parsed = parseJsonObject<{
-        summary?: string;
-        takeaways?: string[];
-        chapters?: Array<{ time?: string; label?: string }>;
-      }>(text);
-
-      const chapters: AiChapter[] = Array.isArray(parsed?.chapters)
-        ? parsed.chapters
-            .filter((c) => c?.time && c?.label)
-            .map((c) => ({
-              time: String(c.time),
-              seconds: parseTimestampToSeconds(String(c.time)),
-              label: String(c.label)
-            }))
-        : [];
-
-      const result = {
-        summary: parsed?.summary || text,
-        takeaways: Array.isArray(parsed?.takeaways) ? parsed.takeaways : [],
-        chapters
-      };
-      if (cacheKey) setAiCached(cacheKey, result, 3600);
-      return result;
-    }
-
-    const parsedVerdict = parseJsonObject<AiVerdict>(text);
-    const verdict: AiVerdict = {
-      rating:
-        parsedVerdict?.rating === "Clickbait / Fluff" ||
-        parsedVerdict?.rating === "Mixed / Skimmable" ||
-        parsedVerdict?.rating === "Worth Watching"
-          ? parsedVerdict.rating
-          : "Worth Watching",
-      deliversOnTitle: parsedVerdict?.deliversOnTitle || text,
-      pacingNote: parsedVerdict?.pacingNote || "Check the chapters or video timeline for pacing.",
-      bestFor: parsedVerdict?.bestFor || "General viewers interested in this topic."
+    const result = {
+      summary: parsed?.summary || text,
+      takeaways: Array.isArray(parsed?.takeaways) ? parsed.takeaways : [],
+      chapters,
+      fromMetadataFallback
     };
-    const result = { verdict };
     if (cacheKey) setAiCached(cacheKey, result, 3600);
     return result;
-  } catch (err) {
-    if (err instanceof GeminiApiError) throw err;
-    const msg = err instanceof Error ? err.message : "Gemini video analysis failed.";
-    throw new GeminiApiError(msg, 502, "GEMINI_CALL_FAILED");
   }
+
+  const parsedVerdict = parseJsonObject<AiVerdict>(text);
+  const verdict: AiVerdict = {
+    rating:
+      parsedVerdict?.rating === "Clickbait / Fluff" ||
+      parsedVerdict?.rating === "Mixed / Skimmable" ||
+      parsedVerdict?.rating === "Worth Watching"
+        ? parsedVerdict.rating
+        : "Worth Watching",
+    deliversOnTitle: parsedVerdict?.deliversOnTitle || text,
+    pacingNote: parsedVerdict?.pacingNote || "Check the chapters or video timeline for pacing.",
+    bestFor: parsedVerdict?.bestFor || "General viewers interested in this topic."
+  };
+  const result = { verdict, fromMetadataFallback };
+  if (cacheKey) setAiCached(cacheKey, result, 3600);
+  return result;
 }
 
 export async function discoverVideosWithAI(params: {
@@ -248,7 +339,7 @@ export async function discoverVideosWithAI(params: {
   }>(cacheKey);
   if (hit) return hit;
 
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
   const instruction = `Convert this natural-language video discovery request into optimal YouTube search parameters.
 User current country: ${params.currentCountry}
 User request: "${cleanPrompt}"
@@ -262,40 +353,26 @@ Return ONLY valid JSON:
   "reason": "short 1-sentence explanation of the search strategy"
 }`;
 
-  try {
-    const interaction = (await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: instruction
-    })) as {
-      output_text?: string;
-      outputs?: Array<{ type?: string; text?: string }>;
-    };
+  const raw = await callTextWithFallback(ai, instruction);
+  const parsed = parseJsonObject<{
+    searchQuery?: string;
+    country?: string;
+    duration?: "any" | "short" | "medium" | "long";
+    liveOnly?: boolean;
+    reason?: string;
+  }>(raw);
 
-    const raw = extractInteractionText(interaction);
-    const parsed = parseJsonObject<{
-      searchQuery?: string;
-      country?: string;
-      duration?: "any" | "short" | "medium" | "long";
-      liveOnly?: boolean;
-      reason?: string;
-    }>(raw);
+  const result = {
+    searchQuery: parsed?.searchQuery?.trim() || cleanPrompt,
+    country: parsed?.country,
+    duration:
+      parsed?.duration && ["any", "short", "medium", "long"].includes(parsed.duration)
+        ? parsed.duration
+        : "any",
+    liveOnly: Boolean(parsed?.liveOnly),
+    reason: parsed?.reason || "AI-refined query for your request."
+  };
 
-    const result = {
-      searchQuery: parsed?.searchQuery?.trim() || cleanPrompt,
-      country: parsed?.country,
-      duration:
-        parsed?.duration && ["any", "short", "medium", "long"].includes(parsed.duration)
-          ? parsed.duration
-          : "any",
-      liveOnly: Boolean(parsed?.liveOnly),
-      reason: parsed?.reason || "AI-refined query for your request."
-    };
-
-    setAiCached(cacheKey, result, 1800);
-    return result;
-  } catch (err) {
-    if (err instanceof GeminiApiError) throw err;
-    const msg = err instanceof Error ? err.message : "AI discovery failed.";
-    throw new GeminiApiError(msg, 502, "GEMINI_CALL_FAILED");
-  }
+  setAiCached(cacheKey, result, 1800);
+  return result;
 }

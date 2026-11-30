@@ -1,17 +1,23 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { AppShell } from "@/components/AppShell";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "MyTube — Cinema Room YouTube Client",
+  title: "MyTube — YouTube-Style Discovery & AI Copilot",
   description:
-    "Personalized, Unslop-inspired YouTube web client with country filters, India-only state discovery, and live search recommendations."
+    "Watch public YouTube content with country filters, India-only state discovery, World Trending, Long-Form mode, and Gemini AI Video Copilot."
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover"
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en" className="dark">
-      <body className="min-h-screen bg-canvas text-ink antialiased">
+      <body className="min-h-screen bg-canvas text-ink antialiased overflow-x-hidden">
         <AppShell>{children}</AppShell>
       </body>
     </html>
