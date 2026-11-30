@@ -1,5 +1,4 @@
 import { isIndiaRegion } from "@/lib/regions";
-import { DEFAULT_UNSLOP_SETTINGS } from "@/lib/unslop";
 import type {
   BlockedChannel,
   FollowedChannel,
@@ -8,6 +7,14 @@ import type {
   VideoItem
 } from "@/types/youtube";
 
+export const DEFAULT_UNSLOP_SETTINGS: UnslopSettings = {
+  hideShorts: true,
+  hideClickbait: true,
+  hideRegionBlocked: false,
+  focusMode: false,
+  pauseHistory: false
+};
+
 const KEYS = {
   region: "mytube:region",
   unslop: "mytube:unslop",
@@ -15,6 +22,9 @@ const KEYS = {
   history: "mytube:history",
   followed: "mytube:followed_channels",
   blocked: "mytube:blocked_channels",
+  interests: "mytube:interests",
+  searchHistory: "mytube:search_history",
+  sidebarCollapsed: "mytube:sidebar_collapsed",
   apiKey: "mytube:custom_api_key"
 } as const;
 
@@ -85,6 +95,7 @@ export function getWatchHistory(): VideoItem[] {
 }
 
 export function recordWatchHistory(video: VideoItem): void {
+  if (getUnslopSettings().pauseHistory) return;
   const current = getWatchHistory().filter((item) => item.id !== video.id);
   writeJson(KEYS.history, [video, ...current].slice(0, 60));
 }
@@ -134,6 +145,51 @@ export function unblockChannel(channelId: string): BlockedChannel[] {
   const next = getBlockedChannels().filter((item) => item.id !== channelId);
   writeJson(KEYS.blocked, next);
   return next;
+}
+
+export function getInterests(): string[] {
+  return readJson<string[]>(KEYS.interests, []);
+}
+
+export function toggleInterest(topic: string): string[] {
+  const current = getInterests();
+  const exists = current.includes(topic);
+  const next = exists ? current.filter((t) => t !== topic) : [...current, topic];
+  writeJson(KEYS.interests, next);
+  return next;
+}
+
+export function getSearchHistory(): string[] {
+  return readJson<string[]>(KEYS.searchHistory, []);
+}
+
+export function recordSearchQuery(query: string): string[] {
+  const trimmed = query.trim();
+  if (!trimmed) return getSearchHistory();
+  const current = getSearchHistory().filter(
+    (item) => item.toLowerCase() !== trimmed.toLowerCase()
+  );
+  const next = [trimmed, ...current].slice(0, 10);
+  writeJson(KEYS.searchHistory, next);
+  return next;
+}
+
+export function removeSearchQuery(query: string): string[] {
+  const next = getSearchHistory().filter((item) => item !== query);
+  writeJson(KEYS.searchHistory, next);
+  return next;
+}
+
+export function clearSearchHistory(): void {
+  writeJson(KEYS.searchHistory, []);
+}
+
+export function getSidebarCollapsed(): boolean {
+  return readJson<boolean>(KEYS.sidebarCollapsed, false);
+}
+
+export function saveSidebarCollapsed(collapsed: boolean): void {
+  writeJson(KEYS.sidebarCollapsed, collapsed);
 }
 
 export function getCustomApiKey(): string {

@@ -5,10 +5,11 @@ import {
   getIndiaStateOption,
   isIndiaRegion
 } from "@/lib/regions";
+import { extractVideoKeywords } from "@/lib/taste";
 import type { ChannelItem, PlaylistItem, VideoItem } from "@/types/youtube";
 
 const YT_BASE = "https://www.googleapis.com/youtube/v3";
-const MAX_CACHE_ENTRIES = 300;
+const MAX_CACHE_ENTRIES = 350;
 
 interface CacheEntry {
   expiresAt: number;
@@ -215,7 +216,7 @@ async function attachChannelAvatars(videos: VideoItem[], apiKey: string): Promis
         setCached(`ch:avatar:${ch.id}`, avatarUrl, 3600);
       }
     } catch {
-      // Non-fatal: cards render initials fallback if avatar batch fails
+      // Non-fatal fallback
     }
   }
 
@@ -290,7 +291,10 @@ export async function fetchFeed(params: {
     );
 
     const videoIds = (searchData.items ?? []).map((i) => i.id?.videoId ?? "").filter(Boolean);
-    const items = await hydrateVideosByIds(videoIds, params.apiKey);
+    const items = (await hydrateVideosByIds(videoIds, params.apiKey)).map((v) => ({
+      ...v,
+      reasonLabel: effectiveState.name
+    }));
     return { items, nextPageToken: searchData.nextPageToken, mode: "state_filtered" };
   }
 
@@ -355,6 +359,130 @@ export async function fetchFeed(params: {
   }
 }
 
+export async function fetchForYouFeed(params: {
+  country: string;
+  indiaState: string;
+  topics: string[];
+  followedChannelIds: string[];
+  onlyFollowed?: boolean;
+  apiKey: string;
+}): Promise<{ items: VideoItem[]; personalized: boolean }> {
+  const country = getCountryOption(params.country).code;
+  const uniqueChannels = Array.from(new Set(params.followedChannelIds.filter(Boolean))).slice(0, 6);
+  const uniqueTopics = Array.from(new Set(params.topics.map((t) => t.trim()).filter(Boolean))).slice(0, 2);
+
+  const buckets: VideoItem[][] = [];
+
+  if (uniqueChannels.length > 0) {
+    try {
+      const channelsData = await fetchYouTube<{ items?: RawChannelResource[] }>(
+        "channels",
+        {
+          part: "contentDetails",
+          id: uniqueChannels.join(",")
+        },
+        params.apiKey,
+        `channels:uploads:${uniqueChannels.join(",")}`,
+        1800
+      );
+
+      const uploadIds = (channelsData.items ?? [])
+        .map((c) => c.contentDetails?.relatedPlaylists?.uploads)
+        .filter((id): id is string => Boolean(id));
+
+      const uploadLists = await Promise.allSettled(
+        uploadIds.map((plId) => fetchPlaylistItems(plId, params.apiKey, undefined, 6))
+      );
+
+      const followedVideos: VideoItem[] = [];
+      for (const res of uploadLists) {
+        if (res.status === "fulfilled") {
+          for (const item of res.value.items) {
+            followedVideos.push({ ...item, reasonLabel: "From Followed" });
+          }
+        }
+      }
+      followedVideos.sort(
+        (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
+      );
+      if (followedVideos.length > 0) {
+        buckets.push(followedVideos);
+      }
+    } catch {
+      // Non-fatal if channel uploads lookup fails
+    }
+  }
+
+  if (params.onlyFollowed) {
+    const deduped = dedupeVideos(buckets.flat());
+    return { items: deduped, personalized: true };
+  }
+
+  if (uniqueTopics.length > 0) {
+    const topicResults = await Promise.allSettled(
+      uniqueTopics.map((topic) =>
+        searchVideos({
+          q: topic,
+          country,
+          indiaState: params.indiaState,
+          order: "relevance",
+          maxResults: 12,
+          apiKey: params.apiKey
+        })
+      )
+    );
+
+    topicResults.forEach((res, idx) => {
+      if (res.status === "fulfilled" && res.value.items.length > 0) {
+        const label = `Matched: ${uniqueTopics[idx]}`;
+        buckets.push(res.value.items.map((v) => ({ ...v, reasonLabel: label })));
+      }
+    });
+  }
+
+  if (buckets.length === 0) {
+    const trending = await fetchFeed({
+      country,
+      indiaState: params.indiaState,
+      categoryId: "0",
+      apiKey: params.apiKey
+    });
+    return {
+      items: trending.items.map((v) => ({
+        ...v,
+        reasonLabel: v.reasonLabel || `Trending in ${country}`
+      })),
+      personalized: false
+    };
+  }
+
+  // Interleave buckets so users get a balanced mix of followed channels & topic matches
+  const interleaved: VideoItem[] = [];
+  const maxLen = Math.max(...buckets.map((b) => b.length));
+  for (let i = 0; i < maxLen; i += 1) {
+    for (const bucket of buckets) {
+      if (bucket[i]) interleaved.push(bucket[i]);
+    }
+  }
+
+  return {
+    items: dedupeVideos(interleaved).slice(0, 32),
+    personalized: true
+  };
+}
+
+function dedupeVideos(videos: VideoItem[]): VideoItem[] {
+  const seen = new Set<string>();
+  const out: VideoItem[] = [];
+  for (const v of videos) {
+    if (!seen.has(v.id)) {
+      seen.add(v.id);
+      out.push(v);
+    }
+  }
+  return out;
+}
+
 export async function searchVideos(params: {
   q: string;
   country: string;
@@ -363,6 +491,7 @@ export async function searchVideos(params: {
   order?: string;
   eventType?: string;
   pageToken?: string;
+  maxResults?: number;
   apiKey: string;
 }): Promise<{ items: VideoItem[]; nextPageToken?: string }> {
   const country = getCountryOption(params.country).code;
@@ -378,7 +507,8 @@ export async function searchVideos(params: {
     }
   }
 
-  const cacheKey = `search:${country}:${effectiveState?.code ?? "NONE"}:${effectiveQuery}:${params.duration ?? "any"}:${params.order ?? "relevance"}:${params.eventType ?? "none"}:${params.pageToken ?? ""}`;
+  const maxRes = String(params.maxResults ?? 24);
+  const cacheKey = `search:${country}:${effectiveState?.code ?? "NONE"}:${effectiveQuery}:${params.duration ?? "any"}:${params.order ?? "relevance"}:${params.eventType ?? "none"}:${maxRes}:${params.pageToken ?? ""}`;
 
   const searchData = await fetchYouTube<{
     items?: Array<{ id?: { videoId?: string } }>;
@@ -400,7 +530,7 @@ export async function searchVideos(params: {
           ? params.order
           : "relevance",
       eventType: params.eventType === "live" ? "live" : undefined,
-      maxResults: "24",
+      maxResults: maxRes,
       pageToken: params.pageToken
     },
     params.apiKey,
@@ -411,6 +541,30 @@ export async function searchVideos(params: {
   const ids = (searchData.items ?? []).map((i) => i.id?.videoId ?? "").filter(Boolean);
   const items = await hydrateVideosByIds(ids, params.apiKey);
   return { items, nextPageToken: searchData.nextPageToken };
+}
+
+export async function fetchSearchSuggestions(query: string, country: string): Promise<string[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const gl = getCountryOption(country).code;
+  const cacheKey = `suggest:${gl}:${q.toLowerCase()}`;
+  const hit = getCached<string[]>(cacheKey);
+  if (hit) return hit;
+
+  try {
+    const url = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&gl=${encodeURIComponent(gl)}&q=${encodeURIComponent(q)}`;
+    const res = await fetch(url, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(2500)
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as [string, string[]];
+    const suggestions = Array.isArray(json?.[1]) ? json[1].slice(0, 8) : [];
+    setCached(cacheKey, suggestions, 900);
+    return suggestions;
+  } catch {
+    return [];
+  }
 }
 
 interface RawChannelResource {
@@ -457,6 +611,7 @@ export async function fetchVideoDetails(videoId: string, apiKey: string): Promis
   video: VideoItem;
   channel: ChannelItem | null;
   moreFromChannel: VideoItem[];
+  relatedVideos: VideoItem[];
 }> {
   const [video] = await hydrateVideosByIds([videoId], apiKey);
   if (!video) {
@@ -465,29 +620,48 @@ export async function fetchVideoDetails(videoId: string, apiKey: string): Promis
 
   let channel: ChannelItem | null = null;
   let moreFromChannel: VideoItem[] = [];
+  let relatedVideos: VideoItem[] = [];
 
-  if (video.channelId) {
-    const channelData = await fetchYouTube<{ items?: RawChannelResource[] }>(
-      "channels",
-      {
-        part: "snippet,statistics,contentDetails",
-        id: video.channelId
-      },
-      apiKey,
-      `channel:meta:${video.channelId}`,
-      1800
-    );
+  const topicQuery = extractVideoKeywords(video.title, 3).join(" ");
 
-    if (channelData.items?.[0]) {
-      channel = mapChannelResource(channelData.items[0]);
-      if (channel.uploadsPlaylistId) {
-        const uploads = await fetchPlaylistItems(channel.uploadsPlaylistId, apiKey, undefined, 13);
-        moreFromChannel = uploads.items.filter((item) => item.id !== video.id).slice(0, 12);
-      }
+  const [channelRes, relatedRes] = await Promise.allSettled([
+    video.channelId
+      ? fetchYouTube<{ items?: RawChannelResource[] }>(
+          "channels",
+          {
+            part: "snippet,statistics,contentDetails",
+            id: video.channelId
+          },
+          apiKey,
+          `channel:meta:${video.channelId}`,
+          1800
+        )
+      : Promise.resolve({ items: [] as RawChannelResource[] }),
+    topicQuery
+      ? searchVideos({
+          q: topicQuery,
+          country: "IN",
+          indiaState: "ALL",
+          order: "relevance",
+          maxResults: 10,
+          apiKey
+        })
+      : Promise.resolve({ items: [] as VideoItem[] })
+  ]);
+
+  if (channelRes.status === "fulfilled" && channelRes.value.items?.[0]) {
+    channel = mapChannelResource(channelRes.value.items[0]);
+    if (channel.uploadsPlaylistId) {
+      const uploads = await fetchPlaylistItems(channel.uploadsPlaylistId, apiKey, undefined, 13);
+      moreFromChannel = uploads.items.filter((item) => item.id !== video.id).slice(0, 12);
     }
   }
 
-  return { video, channel, moreFromChannel };
+  if (relatedRes.status === "fulfilled") {
+    relatedVideos = relatedRes.value.items.filter((item) => item.id !== video.id).slice(0, 10);
+  }
+
+  return { video, channel, moreFromChannel, relatedVideos };
 }
 
 export async function fetchChannelPage(channelId: string, apiKey: string, pageToken?: string): Promise<{

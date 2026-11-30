@@ -3,18 +3,26 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   blockChannel,
+  DEFAULT_UNSLOP_SETTINGS,
   getBlockedChannels,
   getFollowedChannels,
+  getInterests,
   getRegionPreference,
+  getSearchHistory,
+  getSidebarCollapsed,
   getUnslopSettings,
   getWatchHistory,
   getWatchLater,
+  removeSearchQuery,
+  saveSidebarCollapsed,
+  saveUnslopSettings,
   STORAGE_EVENT,
   toggleFollowChannel,
+  toggleInterest,
   toggleWatchLater,
   unblockChannel
 } from "@/lib/storage";
-import { DEFAULT_UNSLOP_SETTINGS } from "@/lib/unslop";
+import { buildTasteSignals } from "@/lib/taste";
 import type {
   BlockedChannel,
   FollowedChannel,
@@ -30,6 +38,9 @@ export function useLibraryState() {
   const [history, setHistory] = useState<VideoItem[]>([]);
   const [followed, setFollowed] = useState<FollowedChannel[]>([]);
   const [blocked, setBlocked] = useState<BlockedChannel[]>([]);
+  const [interests, setInterests] = useState<string[]>([]);
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [hydrated, setHydrated] = useState(false);
 
   const syncAll = useCallback(() => {
@@ -39,6 +50,9 @@ export function useLibraryState() {
     setHistory(getWatchHistory());
     setFollowed(getFollowedChannels());
     setBlocked(getBlockedChannels());
+    setInterests(getInterests());
+    setSearchHistory(getSearchHistory());
+    setSidebarCollapsed(getSidebarCollapsed());
     setHydrated(true);
   }, []);
 
@@ -51,6 +65,11 @@ export function useLibraryState() {
   const savedIds = useMemo(() => new Set(watchLater.map((v) => v.id)), [watchLater]);
   const followedIds = useMemo(() => new Set(followed.map((c) => c.id)), [followed]);
   const blockedIds = useMemo(() => new Set(blocked.map((c) => c.id)), [blocked]);
+
+  const tasteSignals = useMemo(
+    () => buildTasteSignals({ history, searchHistory, interests, followed }),
+    [history, searchHistory, interests, followed]
+  );
 
   const handleToggleWatchLater = useCallback((video: VideoItem) => {
     const res = toggleWatchLater(video);
@@ -75,6 +94,29 @@ export function useLibraryState() {
     setBlocked(next);
   }, []);
 
+  const handleToggleInterest = useCallback((topic: string) => {
+    const next = toggleInterest(topic);
+    setInterests(next);
+  }, []);
+
+  const handleRemoveSearchQuery = useCallback((q: string) => {
+    const next = removeSearchQuery(q);
+    setSearchHistory(next);
+  }, []);
+
+  const handleToggleSidebar = useCallback(() => {
+    const next = !getSidebarCollapsed();
+    saveSidebarCollapsed(next);
+    setSidebarCollapsed(next);
+  }, []);
+
+  const handleToggleUnslopSetting = useCallback((key: keyof UnslopSettings) => {
+    const current = getUnslopSettings();
+    const next = { ...current, [key]: !current[key] };
+    saveUnslopSettings(next);
+    setUnslop(next);
+  }, []);
+
   return {
     hydrated,
     region,
@@ -83,12 +125,20 @@ export function useLibraryState() {
     history,
     followed,
     blocked,
+    interests,
+    searchHistory,
+    sidebarCollapsed,
     savedIds,
     followedIds,
     blockedIds,
+    tasteSignals,
     handleToggleWatchLater,
     handleToggleFollow,
     handleBlockChannel,
-    handleUnblockChannel
+    handleUnblockChannel,
+    handleToggleInterest,
+    handleRemoveSearchQuery,
+    handleToggleSidebar,
+    handleToggleUnslopSetting
   };
 }

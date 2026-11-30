@@ -15,6 +15,7 @@ export interface VideoItem {
   embeddable?: boolean;
   blockedRegions?: string[];
   allowedRegions?: string[];
+  reasonLabel?: string;
 }
 
 export interface ChannelItem {
@@ -45,6 +46,7 @@ export interface UnslopSettings {
   hideClickbait: boolean;
   hideRegionBlocked: boolean;
   focusMode: boolean;
+  pauseHistory: boolean;
 }
 
 export interface RegionPreference {
