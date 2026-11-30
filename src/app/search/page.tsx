@@ -2,8 +2,10 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Loader2, Radio } from "lucide-react";
+import { Radio, Sparkles } from "lucide-react";
 import { ApiErrorBanner } from "@/components/ApiErrorBanner";
+import { IndiaStateStrip } from "@/components/IndiaStateStrip";
+import { InfiniteScrollTrigger } from "@/components/InfiniteScrollTrigger";
 import { VideoCard } from "@/components/VideoCard";
 import { useLibraryState } from "@/hooks/useLibraryState";
 import { apiFetch, ClientApiError } from "@/lib/client-api";
@@ -21,6 +23,8 @@ function SearchContent() {
   const searchParams = useSearchParams();
   const query = searchParams.get("q")?.trim() ?? "";
   const liveParam = searchParams.get("live") === "1";
+  const durationParam = searchParams.get("duration") || "any";
+  const aiReason = searchParams.get("aiReason") || "";
 
   const {
     hydrated,
@@ -32,7 +36,7 @@ function SearchContent() {
     handleBlockChannel
   } = useLibraryState();
 
-  const [duration, setDuration] = useState("any");
+  const [duration, setDuration] = useState(durationParam);
   const [order, setOrder] = useState("relevance");
   const [liveOnly, setLiveOnly] = useState(liveParam);
 
@@ -40,11 +44,15 @@ function SearchContent() {
   const [nextPageToken, setNextPageToken] = useState<string | undefined>();
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<{ message: string; code?: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setLiveOnly(liveParam);
   }, [liveParam]);
+
+  useEffect(() => {
+    setDuration(durationParam);
+  }, [durationParam]);
 
   useEffect(() => {
     if (query) {
@@ -63,10 +71,12 @@ function SearchContent() {
       }
 
       try {
+        const effectiveDuration =
+          duration === "any" && unslop.longFormOnly ? "long" : duration;
         const params = new URLSearchParams({
           q: query,
           country: region.country,
-          duration,
+          duration: effectiveDuration,
           order,
           eventType: liveOnly ? "live" : "none"
         });
@@ -81,17 +91,13 @@ function SearchContent() {
         setVideos((prev) => (pageToken ? [...prev, ...data.items] : data.items));
         setNextPageToken(data.nextPageToken);
       } catch (err) {
-        if (err instanceof ClientApiError) {
-          setError({ message: err.message, code: err.code });
-        } else {
-          setError({ message: "Search request failed." });
-        }
+        setError(err instanceof ClientApiError ? err.message : "Search request failed.");
       } finally {
         setLoading(false);
         setLoadingMore(false);
       }
     },
-    [hydrated, query, region.country, region.indiaState, duration, order, liveOnly]
+    [hydrated, query, region.country, region.indiaState, duration, order, liveOnly, unslop.longFormOnly]
   );
 
   useEffect(() => {
@@ -111,8 +117,7 @@ function SearchContent() {
       <div className="rounded-xl border border-border bg-surface p-10 text-center">
         <p className="text-sm font-medium text-ink">Start typing in the search bar above.</p>
         <p className="mt-1 text-xs text-muted">
-          Live search recommendations adapt to your recent searches, followed channels, and{" "}
-          {countryOpt.name}
+          Live recommendations adapt to your searches, followed channels, and {countryOpt.name}
           {stateOpt && stateOpt.code !== "ALL" ? ` (${stateOpt.name})` : ""}.
         </p>
       </div>
@@ -120,14 +125,25 @@ function SearchContent() {
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-4 border-b border-border pb-4 md:flex-row md:items-center md:justify-between">
+    <div className="space-y-4">
+      <IndiaStateStrip />
+
+      {aiReason && (
+        <div className="flex items-center gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs text-ink">
+          <Sparkles className="h-4 w-4 shrink-0 text-accent" />
+          <span>{aiReason}</span>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-3 border-b border-border pb-4 md:flex-row md:items-center md:justify-between">
         <div>
           <p className="text-xs text-muted">
             Region: {countryOpt.name}
             {stateOpt && stateOpt.code !== "ALL" ? ` • State: ${stateOpt.name}` : ""}
           </p>
-          <h1 className="mt-1 text-xl font-semibold text-ink">Results for &ldquo;{query}&rdquo;</h1>
+          <h1 className="mt-1 text-xl font-semibold text-white">
+            Results for &ldquo;{query}&rdquo;
+          </h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -170,12 +186,10 @@ function SearchContent() {
         </div>
       </div>
 
-      {error && (
-        <ApiErrorBanner message={error.message} code={error.code} onRetry={() => runSearch()} />
-      )}
+      {error && <ApiErrorBanner message={error} onRetry={() => runSearch()} />}
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {Array.from({ length: 8 }).map((_, idx) => (
             <div key={idx} className="aspect-video animate-pulse rounded-xl bg-surface" />
           ))}
@@ -189,7 +203,7 @@ function SearchContent() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {visibleVideos.map((video) => (
               <VideoCard
                 key={video.id}
@@ -202,19 +216,11 @@ function SearchContent() {
             ))}
           </div>
 
-          {nextPageToken && (
-            <div className="flex justify-center pt-2">
-              <button
-                type="button"
-                disabled={loadingMore}
-                onClick={() => runSearch(nextPageToken)}
-                className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface px-5 py-2 text-xs font-medium text-ink transition hover:bg-elevated disabled:opacity-50"
-              >
-                {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>{loadingMore ? "Loading..." : "Load More"}</span>
-              </button>
-            </div>
-          )}
+          <InfiniteScrollTrigger
+            hasMore={Boolean(nextPageToken)}
+            loadingMore={loadingMore}
+            onLoadMore={() => nextPageToken && runSearch(nextPageToken)}
+          />
         </>
       )}
     </div>
@@ -225,7 +231,7 @@ export default function SearchPage() {
   return (
     <Suspense
       fallback={
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {Array.from({ length: 8 }).map((_, idx) => (
             <div key={idx} className="aspect-video animate-pulse rounded-xl bg-surface" />
           ))}

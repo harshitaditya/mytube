@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Ban, Check, ListVideo, Loader2, Plus } from "lucide-react";
+import { Ban, Check, ListVideo, Plus } from "lucide-react";
 import { ApiErrorBanner } from "@/components/ApiErrorBanner";
+import { InfiniteScrollTrigger } from "@/components/InfiniteScrollTrigger";
 import { VideoCard } from "@/components/VideoCard";
 import { useLibraryState } from "@/hooks/useLibraryState";
 import { apiFetch, ClientApiError } from "@/lib/client-api";
@@ -39,7 +40,7 @@ export default function ChannelPage() {
   const [nextPageToken, setNextPageToken] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<{ message: string; code?: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const loadChannel = useCallback(
     async (pageToken?: string) => {
@@ -60,11 +61,7 @@ export default function ChannelPage() {
         if (!pageToken) setPlaylists(res.playlists);
         setNextPageToken(res.nextPageToken);
       } catch (err) {
-        if (err instanceof ClientApiError) {
-          setError({ message: err.message, code: err.code });
-        } else {
-          setError({ message: "Failed to load channel." });
-        }
+        setError(err instanceof ClientApiError ? err.message : "Failed to load channel.");
       } finally {
         setLoading(false);
         setLoadingMore(false);
@@ -85,10 +82,10 @@ export default function ChannelPage() {
   if (loading) {
     return (
       <div className="space-y-4">
-        <div className="h-36 animate-pulse rounded-lg border border-border bg-surface" />
+        <div className="h-36 animate-pulse rounded-xl bg-surface" />
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {Array.from({ length: 4 }).map((_, idx) => (
-            <div key={idx} className="aspect-video animate-pulse rounded-lg bg-surface" />
+            <div key={idx} className="aspect-video animate-pulse rounded-xl bg-surface" />
           ))}
         </div>
       </div>
@@ -96,7 +93,7 @@ export default function ChannelPage() {
   }
 
   if (error) {
-    return <ApiErrorBanner message={error.message} code={error.code} onRetry={() => loadChannel()} />;
+    return <ApiErrorBanner message={error} onRetry={() => loadChannel()} />;
   }
 
   if (!channel) return null;
@@ -105,7 +102,7 @@ export default function ChannelPage() {
 
   return (
     <div className="space-y-6">
-      <div className="overflow-hidden rounded-lg border border-border bg-surface">
+      <div className="overflow-hidden rounded-xl border border-border bg-surface">
         {channel.bannerUrl && (
           <div className="h-32 w-full overflow-hidden bg-elevated sm:h-44">
             <img
@@ -122,11 +119,11 @@ export default function ChannelPage() {
               <img
                 src={channel.thumbnailUrl}
                 alt={channel.title}
-                className="h-16 w-16 rounded-full border border-border object-cover"
+                className="h-16 w-16 rounded-full object-cover"
               />
             )}
             <div>
-              <h1 className="text-xl font-semibold text-ink">{channel.title}</h1>
+              <h1 className="text-xl font-bold text-white">{channel.title}</h1>
               <p className="mt-1 text-xs text-muted">
                 {channel.customUrl ? `${channel.customUrl} • ` : ""}
                 {channel.subscriberCount !== undefined
@@ -149,20 +146,20 @@ export default function ChannelPage() {
                   thumbnailUrl: channel.thumbnailUrl
                 })
               }
-              className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-4 font-medium transition ${
+              className={`inline-flex h-9 items-center gap-1.5 rounded-full px-4 font-semibold transition ${
                 isFollowing
-                  ? "border-ink bg-ink text-canvas"
-                  : "border-border bg-elevated text-ink hover:bg-border"
+                  ? "bg-elevated text-ink hover:bg-[#383838]"
+                  : "bg-white text-black hover:bg-white/90"
               }`}
             >
               {isFollowing ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-              <span>{isFollowing ? "Following" : "Follow Channel"}</span>
+              <span>{isFollowing ? "Subscribed" : "Subscribe"}</span>
             </button>
 
             <button
               type="button"
               onClick={() => handleBlockChannel({ id: channel.id, title: channel.title })}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-canvas px-3 text-muted transition hover:text-accent"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-muted transition hover:bg-[#383838] hover:text-accent"
             >
               <Ban className="h-3.5 w-3.5" />
               <span>Block</span>
@@ -175,10 +172,8 @@ export default function ChannelPage() {
         <button
           type="button"
           onClick={() => setTab("videos")}
-          className={`rounded-md border px-3 py-1.5 font-medium transition ${
-            tab === "videos"
-              ? "border-ink bg-ink text-canvas"
-              : "border-border bg-surface text-muted hover:text-ink"
+          className={`rounded-lg px-3.5 py-1.5 font-medium transition ${
+            tab === "videos" ? "bg-ink text-canvas" : "bg-surface text-muted hover:text-ink"
           }`}
         >
           Uploads
@@ -186,10 +181,8 @@ export default function ChannelPage() {
         <button
           type="button"
           onClick={() => setTab("playlists")}
-          className={`rounded-md border px-3 py-1.5 font-medium transition ${
-            tab === "playlists"
-              ? "border-ink bg-ink text-canvas"
-              : "border-border bg-surface text-muted hover:text-ink"
+          className={`rounded-lg px-3.5 py-1.5 font-medium transition ${
+            tab === "playlists" ? "bg-ink text-canvas" : "bg-surface text-muted hover:text-ink"
           }`}
         >
           Playlists ({playlists.length})
@@ -198,7 +191,7 @@ export default function ChannelPage() {
 
       {tab === "videos" ? (
         <>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {visibleVideos.map((video) => (
               <VideoCard
                 key={video.id}
@@ -209,19 +202,12 @@ export default function ChannelPage() {
               />
             ))}
           </div>
-          {nextPageToken && (
-            <div className="flex justify-center pt-2">
-              <button
-                type="button"
-                disabled={loadingMore}
-                onClick={() => loadChannel(nextPageToken)}
-                className="inline-flex items-center gap-2 rounded-md border border-border bg-surface px-5 py-2 text-xs font-medium text-ink transition hover:bg-elevated disabled:opacity-50"
-              >
-                {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>{loadingMore ? "Loading..." : "Load More"}</span>
-              </button>
-            </div>
-          )}
+
+          <InfiniteScrollTrigger
+            hasMore={Boolean(nextPageToken)}
+            loadingMore={loadingMore}
+            onLoadMore={() => nextPageToken && loadChannel(nextPageToken)}
+          />
         </>
       ) : playlists.length === 0 ? (
         <p className="text-sm text-muted">No public playlists found for this channel.</p>
@@ -231,9 +217,9 @@ export default function ChannelPage() {
             <Link
               key={pl.id}
               href={`/playlist/${pl.id}`}
-              className="group overflow-hidden rounded-lg border border-border bg-surface transition hover:border-ink/30"
+              className="group overflow-hidden rounded-xl bg-surface transition hover:bg-elevated"
             >
-              <div className="relative aspect-video bg-elevated">
+              <div className="relative aspect-video bg-canvas">
                 {pl.thumbnailUrl && (
                   <img
                     src={pl.thumbnailUrl}

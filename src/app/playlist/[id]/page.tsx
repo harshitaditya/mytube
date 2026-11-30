@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { ApiErrorBanner } from "@/components/ApiErrorBanner";
+import { InfiniteScrollTrigger } from "@/components/InfiniteScrollTrigger";
 import { VideoCard } from "@/components/VideoCard";
 import { useLibraryState } from "@/hooks/useLibraryState";
 import { apiFetch, ClientApiError } from "@/lib/client-api";
@@ -33,7 +33,7 @@ export default function PlaylistPage() {
   const [nextPageToken, setNextPageToken] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<{ message: string; code?: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const loadPlaylist = useCallback(
     async (pageToken?: string) => {
@@ -52,11 +52,7 @@ export default function PlaylistPage() {
         setVideos((prev) => (pageToken ? [...prev, ...res.items] : res.items));
         setNextPageToken(res.nextPageToken);
       } catch (err) {
-        if (err instanceof ClientApiError) {
-          setError({ message: err.message, code: err.code });
-        } else {
-          setError({ message: "Failed to load playlist." });
-        }
+        setError(err instanceof ClientApiError ? err.message : "Failed to load playlist.");
       } finally {
         setLoading(false);
         setLoadingMore(false);
@@ -78,25 +74,23 @@ export default function PlaylistPage() {
     return (
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {Array.from({ length: 8 }).map((_, idx) => (
-          <div key={idx} className="aspect-video animate-pulse rounded-lg bg-surface" />
+          <div key={idx} className="aspect-video animate-pulse rounded-xl bg-surface" />
         ))}
       </div>
     );
   }
 
   if (error) {
-    return (
-      <ApiErrorBanner message={error.message} code={error.code} onRetry={() => loadPlaylist()} />
-    );
+    return <ApiErrorBanner message={error} onRetry={() => loadPlaylist()} />;
   }
 
   if (!playlist) return null;
 
   return (
     <div className="space-y-6">
-      <div className="rounded-lg border border-border bg-surface p-5">
+      <div className="rounded-xl border border-border bg-surface p-5">
         <p className="text-xs uppercase tracking-wider text-muted">Playlist</p>
-        <h1 className="mt-1 text-2xl font-semibold text-ink">{playlist.title}</h1>
+        <h1 className="mt-1 text-2xl font-bold text-white">{playlist.title}</h1>
         <p className="mt-1 text-xs text-muted">
           {playlist.channelId ? (
             <Link href={`/channel/${playlist.channelId}`} className="hover:text-ink">
@@ -112,7 +106,7 @@ export default function PlaylistPage() {
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         {visibleVideos.map((video) => (
           <VideoCard
             key={video.id}
@@ -125,19 +119,11 @@ export default function PlaylistPage() {
         ))}
       </div>
 
-      {nextPageToken && (
-        <div className="flex justify-center pt-2">
-          <button
-            type="button"
-            disabled={loadingMore}
-            onClick={() => loadPlaylist(nextPageToken)}
-            className="inline-flex items-center gap-2 rounded-md border border-border bg-surface px-5 py-2 text-xs font-medium text-ink transition hover:bg-elevated disabled:opacity-50"
-          >
-            {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            <span>{loadingMore ? "Loading..." : "Load More"}</span>
-          </button>
-        </div>
-      )}
+      <InfiniteScrollTrigger
+        hasMore={Boolean(nextPageToken)}
+        loadingMore={loadingMore}
+        onLoadMore={() => nextPageToken && loadPlaylist(nextPageToken)}
+      />
     </div>
   );
 }
