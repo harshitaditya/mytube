@@ -2,11 +2,14 @@
 
 import { Suspense } from "react";
 import { Navbar } from "@/components/Navbar";
+import { PwaManager } from "@/components/PwaManager";
 import { SidebarRail } from "@/components/SidebarRail";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen w-full overflow-x-hidden bg-canvas text-ink">
+      <PwaManager />
+
       <Suspense fallback={<div className="h-14 border-b border-border bg-canvas" />}>
         <Navbar />
       </Suspense>
