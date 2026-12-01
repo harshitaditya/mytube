@@ -101,3 +101,32 @@ export interface AiVerdict {
   pacingNote: string;
   bestFor: string;
 }
+
+export interface AiNoteSection {
+  time: string;
+  seconds: number;
+  heading: string;
+  bullets: string[];
+}
+
+export interface AiStudyNotes {
+  title: string;
+  overview: string;
+  keyConcepts: string[];
+  sections: AiNoteSection[];
+  takeaways: string[];
+}
+
+export interface AiQuizQuestion {
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  time?: string;
+  seconds?: number;
+}
+
+export interface AiQuizData {
+  quizTitle: string;
+  questions: AiQuizQuestion[];
+}

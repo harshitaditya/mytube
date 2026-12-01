@@ -1,12 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
-import { analyzeYouTubeVideo, GeminiApiError } from "@/lib/gemini-server";
+import {
+  analyzeYouTubeVideo,
+  type AiAnalyzeMode,
+  type AiLanguage,
+  GeminiApiError
+} from "@/lib/gemini-server";
 
 interface AnalyzeBody {
   videoId?: string;
-  mode?: "summary" | "verdict" | "ask";
-  language?: "english" | "hinglish" | "hindi";
+  mode?: AiAnalyzeMode;
+  language?: AiLanguage;
   question?: string;
 }
+
+const VALID_MODES = new Set<AiAnalyzeMode>(["summary", "verdict", "ask", "notes", "quiz"]);
 
 export async function POST(request: NextRequest) {
   try {
@@ -19,10 +26,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const mode =
-      body.mode === "verdict" || body.mode === "ask" || body.mode === "summary"
-        ? body.mode
-        : "summary";
+    const mode: AiAnalyzeMode =
+      body.mode && VALID_MODES.has(body.mode) ? body.mode : "summary";
 
     const result = await analyzeYouTubeVideo({
       videoId,
