@@ -73,7 +73,7 @@ export function Navbar() {
 
   const [supportsVoice, setSupportsVoice] = useState(false);
   const [listening, setListening] = useState(false);
-  const [canInstallPwa, setCanInstallPwa] = useState(false);
+  const [isStandaloneApp, setIsStandaloneApp] = useState(true);
 
   const searchRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -97,7 +97,11 @@ export function Navbar() {
     setSupportsVoice(Boolean(win.SpeechRecognition || win.webkitSpeechRecognition));
 
     const syncPwa = () => {
-      setCanInstallPwa(Boolean(window.__mytubeInstallPrompt));
+      const standalone =
+        Boolean(window.__mytubeIsStandalone) ||
+        window.matchMedia?.("(display-mode: standalone)")?.matches === true ||
+        (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+      setIsStandaloneApp(standalone);
     };
     syncPwa();
     window.addEventListener(PWA_STATE_EVENT, syncPwa);
@@ -518,17 +522,18 @@ export function Navbar() {
           )}
         </div>
 
-        {/* Right: Install App (when available) + Country + Unslop Controls */}
+        {/* Right: Install App (hidden when already in standalone App, shown in browser by default) + Country + Unslop */}
         <div className="order-2 flex items-center gap-1.5 sm:gap-2 md:order-3">
-          {canInstallPwa && (
+          {!isStandaloneApp && (
             <button
               type="button"
               onClick={() => window.dispatchEvent(new Event(PWA_TRIGGER_EVENT))}
-              title="Install MyTube App"
+              title="Download / Install MyTube App"
+              aria-label="Install MyTube App"
               className="inline-flex h-9 items-center gap-1.5 rounded-full border border-accent/40 bg-accent/15 px-2.5 text-xs font-semibold text-white transition active:scale-95 hover:bg-accent/25 sm:px-3"
             >
               <Download className="h-3.5 w-3.5 text-accent" />
-              <span className="hidden sm:inline">Install</span>
+              <span className="hidden sm:inline">Download App</span>
             </button>
           )}
 

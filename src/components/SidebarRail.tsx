@@ -13,7 +13,6 @@ import {
   Home,
   Play,
   Radio,
-  Share,
   Tv,
   X
 } from "lucide-react";
@@ -26,9 +25,7 @@ export function SidebarRail() {
   const searchParams = useSearchParams();
   const { sidebarCollapsed } = useLibraryState();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [canInstallPwa, setCanInstallPwa] = useState(false);
-  const [isIosInstallable, setIsIosInstallable] = useState(false);
-  const [showIosTip, setShowIosTip] = useState(false);
+  const [isStandaloneApp, setIsStandaloneApp] = useState(true);
 
   useEffect(() => {
     const toggle = () => setMobileOpen((prev) => !prev);
@@ -38,8 +35,11 @@ export function SidebarRail() {
 
   useEffect(() => {
     const syncPwa = () => {
-      setCanInstallPwa(Boolean(window.__mytubeInstallPrompt));
-      setIsIosInstallable(Boolean(window.__mytubeIsIosInstallable));
+      const standalone =
+        Boolean(window.__mytubeIsStandalone) ||
+        window.matchMedia?.("(display-mode: standalone)")?.matches === true ||
+        (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+      setIsStandaloneApp(standalone);
     };
     syncPwa();
     window.addEventListener(PWA_STATE_EVENT, syncPwa);
@@ -175,6 +175,22 @@ export function SidebarRail() {
             );
           })}
         </nav>
+
+        {!isStandaloneApp && (
+          <div className="mt-auto pt-3 border-t border-border">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event(PWA_TRIGGER_EVENT))}
+              title="Download / Install MyTube App"
+              className={`flex w-full items-center rounded-xl bg-accent/15 px-3 py-2.5 text-xs font-semibold text-white transition active:scale-[0.98] hover:bg-accent/25 ${
+                sidebarCollapsed ? "flex-col justify-center gap-1 text-[10px]" : "gap-3"
+              }`}
+            >
+              <Download className="h-4 w-4 shrink-0 text-accent" />
+              <span className="truncate">{sidebarCollapsed ? "App" : "Download App"}</span>
+            </button>
+          </div>
+        )}
       </aside>
 
       {/* Mobile Slide-Over Drawer */}
@@ -248,38 +264,19 @@ export function SidebarRail() {
               })}
             </nav>
 
-            {(canInstallPwa || isIosInstallable) && (
-              <div className="mt-auto pt-4 border-t border-border space-y-2">
-                {canInstallPwa ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileOpen(false);
-                      window.dispatchEvent(new Event(PWA_TRIGGER_EVENT));
-                    }}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-3 py-2.5 text-xs font-semibold text-white transition active:scale-[0.98]"
-                  >
-                    <Download className="h-4 w-4" />
-                    <span>Install MyTube App</span>
-                  </button>
-                ) : (
-                  <div className="rounded-xl border border-border bg-surface p-2.5 text-[11px] text-muted">
-                    <button
-                      type="button"
-                      onClick={() => setShowIosTip((prev) => !prev)}
-                      className="flex w-full items-center gap-2 font-semibold text-ink"
-                    >
-                      <Share className="h-3.5 w-3.5 text-accent" />
-                      <span>Install on iPhone / iPad</span>
-                    </button>
-                    {showIosTip && (
-                      <p className="mt-1.5 leading-relaxed">
-                        Tap <strong>Share</strong> in Safari and choose{" "}
-                        <strong>Add to Home Screen</strong>.
-                      </p>
-                    )}
-                  </div>
-                )}
+            {!isStandaloneApp && (
+              <div className="mt-auto pt-4 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    window.dispatchEvent(new Event(PWA_TRIGGER_EVENT));
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-3 py-2.5 text-xs font-semibold text-white transition active:scale-[0.98]"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Download MyTube App</span>
+                </button>
               </div>
             )}
           </aside>
