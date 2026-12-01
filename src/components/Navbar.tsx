@@ -4,10 +4,13 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Download,
   Globe,
   History,
   Loader2,
   Menu,
+  Mic,
+  MicOff,
   Play,
   Search,
   SlidersHorizontal,
@@ -15,6 +18,7 @@ import {
   Star,
   X
 } from "lucide-react";
+import { PWA_STATE_EVENT, PWA_TRIGGER_EVENT } from "@/components/PwaManager";
 import { useLibraryState } from "@/hooks/useLibraryState";
 import { apiFetch } from "@/lib/client-api";
 import { COUNTRIES, getCountryOption, getIndiaStateOption, isIndiaRegion } from "@/lib/regions";
@@ -29,6 +33,19 @@ interface SuggestionItem {
   kind: "channel" | "recent" | "suggest" | "prompt";
   href?: string;
 }
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  start: () => void;
+  stop: () => void;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
 
 export function Navbar() {
   const router = useRouter();
@@ -54,8 +71,13 @@ export function Navbar() {
   const [activeIndex, setActiveIndex] = useState(-1);
   const [menuOpen, setMenuOpen] = useState(false);
 
+  const [supportsVoice, setSupportsVoice] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [canInstallPwa, setCanInstallPwa] = useState(false);
+
   const searchRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
   useEffect(() => {
     const paramQ = searchParams.get("q");
@@ -65,6 +87,25 @@ export function Navbar() {
       setQuery("");
     }
   }, [pathname, searchParams]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    setSupportsVoice(Boolean(win.SpeechRecognition || win.webkitSpeechRecognition));
+
+    const syncPwa = () => {
+      setCanInstallPwa(Boolean(window.__mytubeInstallPrompt));
+    };
+    syncPwa();
+    window.addEventListener(PWA_STATE_EVENT, syncPwa);
+    return () => {
+      window.removeEventListener(PWA_STATE_EVENT, syncPwa);
+      recognitionRef.current?.stop();
+    };
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -216,6 +257,44 @@ export function Navbar() {
     router.push(`/search?q=${encodeURIComponent(trimmed)}`);
   };
 
+  const handleVoiceSearch = () => {
+    if (typeof window === "undefined") return;
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor;
+      webkitSpeechRecognition?: SpeechRecognitionCtor;
+    };
+    const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Ctor) return;
+
+    try {
+      const recognition = new Ctor();
+      recognition.lang = region.country === "IN" ? "en-IN" : "en-US";
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+      recognition.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript?.trim() || "";
+        if (transcript) {
+          setQuery(transcript);
+          executeSearch(transcript);
+        }
+      };
+      recognition.onerror = () => setListening(false);
+      recognition.onend = () => setListening(false);
+
+      recognitionRef.current = recognition;
+      setListening(true);
+      recognition.start();
+    } catch {
+      setListening(false);
+    }
+  };
+
   const handleSelectItem = (item: SuggestionItem) => {
     setSearchFocused(false);
     setActiveIndex(-1);
@@ -277,7 +356,7 @@ export function Navbar() {
             type="button"
             onClick={handleMenuClick}
             aria-label="Toggle navigation menu"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-full text-ink transition hover:bg-elevated"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-full text-ink transition active:scale-95 hover:bg-elevated"
           >
             <Menu className="h-5 w-5" />
           </button>
@@ -293,7 +372,7 @@ export function Navbar() {
           </Link>
         </div>
 
-        {/* Center: YouTube Split Pill Search Bar + AI Smart Discovery */}
+        {/* Center: YouTube Split Pill Search Bar + Voice Search + AI Smart Discovery */}
         <div
           ref={searchRef}
           className="relative order-3 flex w-full items-center gap-1.5 sm:gap-2 md:order-2 md:mx-auto md:flex-1 md:max-w-2xl"
@@ -317,9 +396,11 @@ export function Navbar() {
                 }}
                 onKeyDown={handleKeyDown}
                 placeholder={
-                  aiMode
-                    ? "Ask AI (e.g. '30m relaxing Japan rail doc')..."
-                    : "Search"
+                  listening
+                    ? "Listening..."
+                    : aiMode
+                      ? "Ask AI (e.g. '30m relaxing Japan rail doc')..."
+                      : "Search"
                 }
                 className="h-9 w-full min-w-0 rounded-l-full border border-border bg-[#121212] pl-3.5 pr-8 text-sm text-ink placeholder:text-[#888888] focus:border-[#3ea6ff] focus:outline-none sm:h-10 sm:pl-4 sm:pr-9"
               />
@@ -342,7 +423,7 @@ export function Navbar() {
               type="submit"
               disabled={aiDiscovering}
               aria-label="Search"
-              className="inline-flex h-9 w-12 shrink-0 items-center justify-center rounded-r-full border border-l-0 border-border bg-[#222222] text-ink transition hover:bg-elevated disabled:opacity-60 sm:h-10 sm:w-16"
+              className="inline-flex h-9 w-11 shrink-0 items-center justify-center rounded-r-full border border-l-0 border-border bg-[#222222] text-ink transition active:scale-95 hover:bg-elevated disabled:opacity-60 sm:h-10 sm:w-14"
             >
               {aiDiscovering ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -352,6 +433,22 @@ export function Navbar() {
             </button>
           </form>
 
+          {supportsVoice && (
+            <button
+              type="button"
+              onClick={handleVoiceSearch}
+              aria-label={listening ? "Stop voice search" : "Voice search"}
+              title={listening ? "Listening... tap to stop" : "Search with your voice"}
+              className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition active:scale-95 sm:h-10 sm:w-10 ${
+                listening
+                  ? "animate-pulse border-accent bg-accent text-white"
+                  : "border-border bg-elevated text-ink hover:bg-[#383838]"
+              }`}
+            >
+              {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -359,7 +456,7 @@ export function Navbar() {
               setSearchFocused(false);
             }}
             title="Toggle AI Natural-Language Discovery Search"
-            className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition sm:h-10 sm:px-3.5 ${
+            className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition active:scale-95 sm:h-10 sm:px-3.5 ${
               aiMode
                 ? "border-accent bg-accent text-white"
                 : "border-border bg-elevated text-ink hover:bg-[#383838]"
@@ -421,8 +518,20 @@ export function Navbar() {
           )}
         </div>
 
-        {/* Right: Country + Unslop Controls */}
+        {/* Right: Install App (when available) + Country + Unslop Controls */}
         <div className="order-2 flex items-center gap-1.5 sm:gap-2 md:order-3">
+          {canInstallPwa && (
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event(PWA_TRIGGER_EVENT))}
+              title="Install MyTube App"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-accent/40 bg-accent/15 px-2.5 text-xs font-semibold text-white transition active:scale-95 hover:bg-accent/25 sm:px-3"
+            >
+              <Download className="h-3.5 w-3.5 text-accent" />
+              <span className="hidden sm:inline">Install</span>
+            </button>
+          )}
+
           <label className="flex h-9 items-center gap-1 rounded-full border border-border bg-elevated px-2.5 text-xs text-ink sm:gap-1.5 sm:px-3">
             <Globe className="h-3.5 w-3.5 shrink-0 text-muted" />
             <span className="sr-only">Country</span>
@@ -445,10 +554,10 @@ export function Navbar() {
               type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
               aria-label="Unslop filters"
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-elevated px-2.5 text-xs font-medium text-ink transition hover:bg-[#383838] sm:px-3.5"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-elevated px-2.5 text-xs font-medium text-ink transition active:scale-95 hover:bg-[#383838] sm:px-3.5"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span className="hidden xs:inline sm:inline">Unslop</span>
+              <span className="hidden sm:inline">Unslop</span>
             </button>
 
             {menuOpen && (

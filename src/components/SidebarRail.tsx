@@ -6,16 +6,19 @@ import { useEffect, useState } from "react";
 import {
   Ban,
   Bookmark,
+  Download,
   Flame,
   Globe,
   History,
   Home,
   Play,
   Radio,
+  Share,
   Tv,
   X
 } from "lucide-react";
 import { MOBILE_DRAWER_EVENT } from "@/components/Navbar";
+import { PWA_STATE_EVENT, PWA_TRIGGER_EVENT } from "@/components/PwaManager";
 import { useLibraryState } from "@/hooks/useLibraryState";
 
 export function SidebarRail() {
@@ -23,11 +26,24 @@ export function SidebarRail() {
   const searchParams = useSearchParams();
   const { sidebarCollapsed } = useLibraryState();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [canInstallPwa, setCanInstallPwa] = useState(false);
+  const [isIosInstallable, setIsIosInstallable] = useState(false);
+  const [showIosTip, setShowIosTip] = useState(false);
 
   useEffect(() => {
     const toggle = () => setMobileOpen((prev) => !prev);
     window.addEventListener(MOBILE_DRAWER_EVENT, toggle);
     return () => window.removeEventListener(MOBILE_DRAWER_EVENT, toggle);
+  }, []);
+
+  useEffect(() => {
+    const syncPwa = () => {
+      setCanInstallPwa(Boolean(window.__mytubeInstallPrompt));
+      setIsIosInstallable(Boolean(window.__mytubeIsIosInstallable));
+    };
+    syncPwa();
+    window.addEventListener(PWA_STATE_EVENT, syncPwa);
+    return () => window.removeEventListener(PWA_STATE_EVENT, syncPwa);
   }, []);
 
   useEffect(() => {
@@ -116,7 +132,7 @@ export function SidebarRail() {
                 key={item.label}
                 href={item.href}
                 title={item.label}
-                className={`flex items-center rounded-xl px-3 py-2.5 text-xs font-medium transition ${
+                className={`flex items-center rounded-xl px-3 py-2.5 text-xs font-medium transition active:scale-[0.98] ${
                   sidebarCollapsed ? "flex-col justify-center gap-1 text-[10px]" : "gap-4"
                 } ${
                   item.active
@@ -145,7 +161,7 @@ export function SidebarRail() {
                 key={item.label}
                 href={item.href}
                 title={item.label}
-                className={`flex items-center rounded-xl px-3 py-2.5 text-xs font-medium transition ${
+                className={`flex items-center rounded-xl px-3 py-2.5 text-xs font-medium transition active:scale-[0.98] ${
                   sidebarCollapsed ? "flex-col justify-center gap-1 text-[10px]" : "gap-4"
                 } ${
                   item.active
@@ -198,7 +214,7 @@ export function SidebarRail() {
                     key={item.label}
                     href={item.href}
                     onClick={() => setMobileOpen(false)}
-                    className={`flex items-center gap-3.5 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                    className={`flex items-center gap-3.5 rounded-xl px-3 py-2.5 text-sm font-medium transition active:scale-[0.98] ${
                       item.active ? "bg-elevated text-white" : "text-ink hover:bg-elevated/70"
                     }`}
                   >
@@ -221,7 +237,7 @@ export function SidebarRail() {
                     key={item.label}
                     href={item.href}
                     onClick={() => setMobileOpen(false)}
-                    className={`flex items-center gap-3.5 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                    className={`flex items-center gap-3.5 rounded-xl px-3 py-2.5 text-sm font-medium transition active:scale-[0.98] ${
                       item.active ? "bg-elevated text-white" : "text-ink hover:bg-elevated/70"
                     }`}
                   >
@@ -231,6 +247,41 @@ export function SidebarRail() {
                 );
               })}
             </nav>
+
+            {(canInstallPwa || isIosInstallable) && (
+              <div className="mt-auto pt-4 border-t border-border space-y-2">
+                {canInstallPwa ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      window.dispatchEvent(new Event(PWA_TRIGGER_EVENT));
+                    }}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-3 py-2.5 text-xs font-semibold text-white transition active:scale-[0.98]"
+                  >
+                    <Download className="h-4 w-4" />
+                    <span>Install MyTube App</span>
+                  </button>
+                ) : (
+                  <div className="rounded-xl border border-border bg-surface p-2.5 text-[11px] text-muted">
+                    <button
+                      type="button"
+                      onClick={() => setShowIosTip((prev) => !prev)}
+                      className="flex w-full items-center gap-2 font-semibold text-ink"
+                    >
+                      <Share className="h-3.5 w-3.5 text-accent" />
+                      <span>Install on iPhone / iPad</span>
+                    </button>
+                    {showIosTip && (
+                      <p className="mt-1.5 leading-relaxed">
+                        Tap <strong>Share</strong> in Safari and choose{" "}
+                        <strong>Add to Home Screen</strong>.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </aside>
         </div>
       )}
@@ -243,7 +294,7 @@ export function SidebarRail() {
             <Link
               key={item.label}
               href={item.href}
-              className={`flex min-w-[52px] flex-col items-center gap-0.5 px-1.5 py-1 text-[10px] font-medium ${
+              className={`flex min-w-[52px] flex-col items-center gap-0.5 px-1.5 py-1 text-[10px] font-medium transition active:scale-95 ${
                 item.active ? "text-white" : "text-muted"
               }`}
             >

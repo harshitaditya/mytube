@@ -5,18 +5,25 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Ban,
+  BookOpen,
   Bookmark,
   BookmarkCheck,
   Check,
+  CheckCircle2,
   Clock,
+  Copy,
+  Download,
   ExternalLink,
   EyeOff,
+  HelpCircle,
   Loader2,
   Plus,
+  RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
-  ThumbsUp
+  ThumbsUp,
+  XCircle
 } from "lucide-react";
 import { ApiErrorBanner } from "@/components/ApiErrorBanner";
 import { useLibraryState } from "@/hooks/useLibraryState";
@@ -24,13 +31,103 @@ import { apiFetch, ClientApiError } from "@/lib/client-api";
 import { formatCompactNumber, formatDuration, formatRelativeDate } from "@/lib/format";
 import { recordWatchHistory } from "@/lib/storage";
 import { filterVideos, isRegionBlocked } from "@/lib/unslop";
-import type { AiChapter, AiVerdict, ChannelItem, VideoItem } from "@/types/youtube";
+import type {
+  AiChapter,
+  AiQuizData,
+  AiStudyNotes,
+  AiVerdict,
+  ChannelItem,
+  VideoItem
+} from "@/types/youtube";
+
+type CopilotTab = "summary" | "verdict" | "notes" | "quiz" | "ask";
 
 interface VideoDetailResponse {
   video: VideoItem;
   channel: ChannelItem | null;
   moreFromChannel: VideoItem[];
   relatedVideos: VideoItem[];
+}
+
+interface AnalyzeResponse {
+  summary?: string;
+  takeaways?: string[];
+  chapters?: AiChapter[];
+  verdict?: AiVerdict;
+  answer?: string;
+  notes?: AiStudyNotes;
+  quiz?: AiQuizData;
+  fromMetadataFallback?: boolean;
+  quotaFallback?: boolean;
+}
+
+const AI_LOCAL_CACHE_KEY = "mytube_ai_cache_v1";
+
+function readClientAiCache(key: string): AnalyzeResponse | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(AI_LOCAL_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, { ts: number; data: AnalyzeResponse }>;
+    const hit = map[key];
+    if (!hit) return null;
+    if (Date.now() - hit.ts > 24 * 60 * 60 * 1000) return null;
+    return hit.data;
+  } catch {
+    return null;
+  }
+}
+
+function writeClientAiCache(key: string, data: AnalyzeResponse): void {
+  if (typeof window === "undefined" || data.quotaFallback) return;
+  try {
+    const raw = window.localStorage.getItem(AI_LOCAL_CACHE_KEY);
+    const map = raw
+      ? (JSON.parse(raw) as Record<string, { ts: number; data: AnalyzeResponse }>)
+      : {};
+    const keys = Object.keys(map);
+    if (keys.length >= 40) {
+      keys.sort((a, b) => map[a].ts - map[b].ts);
+      for (const old of keys.slice(0, keys.length - 39)) {
+        delete map[old];
+      }
+    }
+    map[key] = { ts: Date.now(), data };
+    window.localStorage.setItem(AI_LOCAL_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function formatNotesMarkdown(notes: AiStudyNotes, videoTitle: string, videoId: string): string {
+  const lines: string[] = [
+    `# ${notes.title || videoTitle}`,
+    "",
+    `> Source: https://www.youtube.com/watch?v=${videoId}`,
+    "",
+    "## Overview",
+    notes.overview,
+    ""
+  ];
+  if (notes.keyConcepts.length > 0) {
+    lines.push("## Key Concepts");
+    for (const c of notes.keyConcepts) lines.push(`- ${c}`);
+    lines.push("");
+  }
+  if (notes.sections.length > 0) {
+    lines.push("## Detailed Study Sections");
+    for (const sec of notes.sections) {
+      lines.push(`### [${sec.time}] ${sec.heading}`);
+      for (const b of sec.bullets) lines.push(`- ${b}`);
+      lines.push("");
+    }
+  }
+  if (notes.takeaways.length > 0) {
+    lines.push("## Key Takeaways");
+    for (const t of notes.takeaways) lines.push(`- ${t}`);
+    lines.push("");
+  }
+  return lines.join("\n");
 }
 
 export default function WatchPage() {
@@ -55,15 +152,23 @@ export default function WatchPage() {
   const [startAtSeconds, setStartAtSeconds] = useState(0);
 
   const [aiLang, setAiLang] = useState<"english" | "hinglish" | "hindi">("english");
-  const [aiTab, setAiTab] = useState<"summary" | "verdict" | "ask">("summary");
+  const [aiTab, setAiTab] = useState<CopilotTab>("summary");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
+
   const [summaryData, setSummaryData] = useState<{
     summary: string;
     takeaways: string[];
     chapters: AiChapter[];
   } | null>(null);
   const [verdictData, setVerdictData] = useState<AiVerdict | null>(null);
+  const [notesData, setNotesData] = useState<AiStudyNotes | null>(null);
+  const [notesCopied, setNotesCopied] = useState(false);
+
+  const [quizData, setQuizData] = useState<AiQuizData | null>(null);
+  const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
+
   const [questionInput, setQuestionInput] = useState("");
   const [qaAnswer, setQaAnswer] = useState<string | null>(null);
 
@@ -74,8 +179,12 @@ export default function WatchPage() {
     setStartAtSeconds(0);
     setSummaryData(null);
     setVerdictData(null);
+    setNotesData(null);
+    setQuizData(null);
+    setQuizAnswers({});
     setQaAnswer(null);
     setAiError(null);
+    setAiNotice(null);
 
     try {
       const res = await apiFetch<VideoDetailResponse>(
@@ -94,20 +203,54 @@ export default function WatchPage() {
     loadVideo();
   }, [loadVideo]);
 
-  const runAiAnalyze = async (mode: "summary" | "verdict" | "ask", customQuestion?: string) => {
+  const applyAiResult = (mode: CopilotTab, res: AnalyzeResponse) => {
+    if (res.quotaFallback) {
+      setAiNotice(
+        "Free Tier AI daily quota is cooling down — generated instant results from official YouTube chapters & metadata."
+      );
+    } else if (res.fromMetadataFallback) {
+      setAiNotice("Generated from official video metadata & description.");
+    } else {
+      setAiNotice(null);
+    }
+
+    if (mode === "summary" && res.summary) {
+      setSummaryData({
+        summary: res.summary,
+        takeaways: res.takeaways ?? [],
+        chapters: res.chapters ?? []
+      });
+    } else if (mode === "verdict" && res.verdict) {
+      setVerdictData(res.verdict);
+    } else if (mode === "notes" && res.notes) {
+      setNotesData(res.notes);
+    } else if (mode === "quiz" && res.quiz) {
+      setQuizData(res.quiz);
+      setQuizAnswers({});
+    } else if (mode === "ask" && res.answer) {
+      setQaAnswer(res.answer);
+    }
+  };
+
+  const runAiAnalyze = async (mode: CopilotTab, customQuestion?: string) => {
     if (!id) return;
     setAiTab(mode);
-    setAiLoading(true);
     setAiError(null);
 
+    const cacheKey = mode !== "ask" ? `${mode}:${id}:${aiLang}` : "";
+    if (cacheKey) {
+      const cached = readClientAiCache(cacheKey);
+      if (cached) {
+        applyAiResult(mode, cached);
+        return;
+      }
+    }
+
+    setAiLoading(true);
+    setAiNotice(null);
+
     try {
-      const res = await apiFetch<{
-        summary?: string;
-        takeaways?: string[];
-        chapters?: AiChapter[];
-        verdict?: AiVerdict;
-        answer?: string;
-      }>("/api/ai/analyze", {
+      const res = await apiFetch<AnalyzeResponse>("/api/ai/analyze", {
         method: "POST",
         body: JSON.stringify({
           videoId: id,
@@ -117,22 +260,44 @@ export default function WatchPage() {
         })
       });
 
-      if (mode === "summary" && res.summary) {
-        setSummaryData({
-          summary: res.summary,
-          takeaways: res.takeaways ?? [],
-          chapters: res.chapters ?? []
-        });
-      } else if (mode === "verdict" && res.verdict) {
-        setVerdictData(res.verdict);
-      } else if (mode === "ask" && res.answer) {
-        setQaAnswer(res.answer);
-      }
+      if (cacheKey) writeClientAiCache(cacheKey, res);
+      applyAiResult(mode, res);
     } catch (err) {
       setAiError(err instanceof ClientApiError ? err.message : "AI analysis failed.");
     } finally {
       setAiLoading(false);
     }
+  };
+
+  const handleCopyNotes = async () => {
+    if (!notesData || !data) return;
+    const md = formatNotesMarkdown(notesData, data.video.title, data.video.id);
+    try {
+      await navigator.clipboard.writeText(md);
+      setNotesCopied(true);
+      setTimeout(() => setNotesCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleDownloadNotes = () => {
+    if (!notesData || !data) return;
+    const md = formatNotesMarkdown(notesData, data.video.title, data.video.id);
+    const safeSlug = (notesData.title || data.video.title)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 48);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${safeSlug || "mytube"}-notes.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
   };
 
   const relatedList = useMemo(() => {
@@ -147,6 +312,19 @@ export default function WatchPage() {
 
   const activeSidebarVideos =
     sidebarTab === "related" && relatedList.length > 0 ? relatedList : channelList;
+
+  const quizScore = useMemo(() => {
+    if (!quizData) return { answered: 0, correct: 0, total: 0 };
+    let answered = 0;
+    let correct = 0;
+    quizData.questions.forEach((q, idx) => {
+      if (quizAnswers[idx] !== undefined) {
+        answered += 1;
+        if (quizAnswers[idx] === q.correctIndex) correct += 1;
+      }
+    });
+    return { answered, correct, total: quizData.questions.length };
+  }, [quizData, quizAnswers]);
 
   if (loading) {
     return (
@@ -170,7 +348,11 @@ export default function WatchPage() {
   const showSidebar = !unslop.focusMode && (relatedList.length > 0 || channelList.length > 0);
 
   return (
-    <div className={`grid gap-6 ${showSidebar ? "lg:grid-cols-[1fr_360px] xl:grid-cols-[1fr_390px]" : "mx-auto max-w-5xl"}`}>
+    <div
+      className={`grid gap-6 ${
+        showSidebar ? "lg:grid-cols-[1fr_360px] xl:grid-cols-[1fr_390px]" : "mx-auto max-w-5xl"
+      }`}
+    >
       <div className="space-y-4 min-w-0">
         {/* Edge-to-edge on small phones, rounded on sm+ */}
         <div className="relative -mx-4 aspect-video overflow-hidden bg-black sm:mx-0 sm:rounded-xl">
@@ -192,7 +374,9 @@ export default function WatchPage() {
           ) : (
             <iframe
               key={`${video.id}:${startAtSeconds}`}
-              src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=1&rel=0${startAtSeconds > 0 ? `&start=${startAtSeconds}` : ""}`}
+              src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=1&rel=0${
+                startAtSeconds > 0 ? `&start=${startAtSeconds}` : ""
+              }`}
               title={video.title}
               className="h-full w-full"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
@@ -247,7 +431,7 @@ export default function WatchPage() {
                       thumbnailUrl: channel?.thumbnailUrl
                     })
                   }
-                  className={`ml-auto inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition sm:ml-2 ${
+                  className={`ml-auto inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold transition active:scale-95 sm:ml-2 ${
                     isFollowing
                       ? "bg-elevated text-ink hover:bg-[#383838]"
                       : "bg-white text-black hover:bg-white/90"
@@ -270,7 +454,7 @@ export default function WatchPage() {
               <button
                 type="button"
                 onClick={() => handleToggleWatchLater(video)}
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink transition hover:bg-[#383838]"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink transition active:scale-95 hover:bg-[#383838]"
               >
                 {isSaved ? (
                   <BookmarkCheck className="h-3.5 w-3.5 text-accent" />
@@ -286,7 +470,7 @@ export default function WatchPage() {
                   onClick={() =>
                     handleBlockChannel({ id: video.channelId, title: video.channelTitle })
                   }
-                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-muted transition hover:bg-[#383838] hover:text-accent"
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-muted transition active:scale-95 hover:bg-[#383838] hover:text-accent"
                 >
                   <Ban className="h-3.5 w-3.5" />
                   <span>Block</span>
@@ -297,7 +481,7 @@ export default function WatchPage() {
                 href={`https://www.youtube.com/watch?v=${video.id}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink transition hover:bg-[#383838]"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink transition active:scale-95 hover:bg-[#383838]"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
                 <span>YouTube</span>
@@ -306,7 +490,7 @@ export default function WatchPage() {
           </div>
         </div>
 
-        {/* Gemini AI Video Copilot */}
+        {/* Gemini AI Video Copilot (Summary, Verdict, Study Notes, Quiz Me, Ask) */}
         <section className="rounded-xl border border-border bg-surface p-3.5 sm:p-4 space-y-3">
           <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <div className="flex items-center gap-2">
@@ -332,7 +516,7 @@ export default function WatchPage() {
                 type="button"
                 disabled={aiLoading}
                 onClick={() => runAiAnalyze("summary")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition ${
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
                   aiTab === "summary" && summaryData
                     ? "bg-ink text-canvas"
                     : "bg-elevated text-ink hover:bg-[#383838]"
@@ -346,7 +530,7 @@ export default function WatchPage() {
                 type="button"
                 disabled={aiLoading}
                 onClick={() => runAiAnalyze("verdict")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition ${
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
                   aiTab === "verdict" && verdictData
                     ? "bg-ink text-canvas"
                     : "bg-elevated text-ink hover:bg-[#383838]"
@@ -354,6 +538,34 @@ export default function WatchPage() {
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 <span>Worth Watching?</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={aiLoading}
+                onClick={() => runAiAnalyze("notes")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
+                  aiTab === "notes" && notesData
+                    ? "bg-ink text-canvas"
+                    : "bg-elevated text-ink hover:bg-[#383838]"
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>Study Notes</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={aiLoading}
+                onClick={() => runAiAnalyze("quiz")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
+                  aiTab === "quiz" && quizData
+                    ? "bg-ink text-canvas"
+                    : "bg-elevated text-ink hover:bg-[#383838]"
+                }`}
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+                <span>Quiz Me</span>
               </button>
             </div>
           </div>
@@ -375,7 +587,7 @@ export default function WatchPage() {
             <button
               type="submit"
               disabled={aiLoading || !questionInput.trim()}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-medium text-white transition active:scale-95 hover:opacity-90 disabled:opacity-50"
             >
               {aiLoading && aiTab === "ask" ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -396,6 +608,12 @@ export default function WatchPage() {
           {aiError && (
             <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 break-words">
               {aiError}
+            </p>
+          )}
+
+          {!aiLoading && aiNotice && (
+            <p className="rounded-lg border border-border bg-canvas/70 px-3 py-1.5 text-[11px] text-muted">
+              {aiNotice}
             </p>
           )}
 
@@ -451,6 +669,188 @@ export default function WatchPage() {
             </div>
           )}
 
+          {!aiLoading && aiTab === "notes" && notesData && (
+            <div className="space-y-3 border-t border-border pt-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">{notesData.title}</h3>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyNotes}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 text-[11px] font-medium text-ink hover:border-ink/40"
+                  >
+                    {notesCopied ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-400" />
+                        <span>Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        <span>Copy Markdown</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadNotes}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 text-[11px] font-medium text-ink hover:border-ink/40"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>Export .md</span>
+                  </button>
+                </div>
+              </div>
+
+              <p className="leading-relaxed text-ink">{notesData.overview}</p>
+
+              {notesData.keyConcepts.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {notesData.keyConcepts.map((concept, idx) => (
+                    <span
+                      key={idx}
+                      className="rounded-full border border-border bg-elevated px-2.5 py-0.5 text-[11px] font-medium text-ink"
+                    >
+                      {concept}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {notesData.sections.length > 0 && (
+                <div className="space-y-2.5">
+                  {notesData.sections.map((sec, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg border border-border bg-canvas/60 p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setStartAtSeconds(sec.seconds)}
+                          className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent hover:bg-accent/25"
+                        >
+                          {sec.time}
+                        </button>
+                        <span className="font-semibold text-white">{sec.heading}</span>
+                      </div>
+                      {sec.bullets.length > 0 && (
+                        <ul className="list-disc space-y-1 pl-4 text-muted">
+                          {sec.bullets.map((b, bIdx) => (
+                            <li key={bIdx}>{b}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {notesData.takeaways.length > 0 && (
+                <div className="space-y-1">
+                  <p className="font-semibold text-muted">Key Takeaways:</p>
+                  <ul className="list-disc space-y-1 pl-4 text-ink">
+                    {notesData.takeaways.map((t, idx) => (
+                      <li key={idx}>{t}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!aiLoading && aiTab === "quiz" && quizData && (
+            <div className="space-y-3 border-t border-border pt-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">{quizData.quizTitle}</h3>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-elevated px-2.5 py-1 font-semibold text-white">
+                    Score: {quizScore.correct} / {quizScore.total}
+                  </span>
+                  {quizScore.answered > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setQuizAnswers({})}
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 text-[11px] font-medium text-ink hover:border-ink/40"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Retake</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {quizData.questions.map((q, qIdx) => {
+                  const chosen = quizAnswers[qIdx];
+                  const hasAnswered = chosen !== undefined;
+                  return (
+                    <div
+                      key={qIdx}
+                      className="rounded-lg border border-border bg-canvas/60 p-3 space-y-2"
+                    >
+                      <p className="font-semibold text-white">
+                        {qIdx + 1}. {q.question}
+                      </p>
+                      <div className="grid gap-1.5 sm:grid-cols-2">
+                        {q.options.map((opt, oIdx) => {
+                          const isSelected = chosen === oIdx;
+                          const isCorrectOpt = q.correctIndex === oIdx;
+                          let style =
+                            "border-border bg-elevated/60 text-ink hover:bg-elevated";
+                          if (hasAnswered) {
+                            if (isCorrectOpt) {
+                              style =
+                                "border-emerald-500/60 bg-emerald-500/15 text-emerald-200";
+                            } else if (isSelected) {
+                              style = "border-rose-500/60 bg-rose-500/15 text-rose-200";
+                            } else {
+                              style = "border-border/50 bg-canvas text-muted opacity-70";
+                            }
+                          }
+                          return (
+                            <button
+                              key={oIdx}
+                              type="button"
+                              disabled={hasAnswered}
+                              onClick={() =>
+                                setQuizAnswers((prev) => ({ ...prev, [qIdx]: oIdx }))
+                              }
+                              className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition ${style}`}
+                            >
+                              <span>{opt}</span>
+                              {hasAnswered && isCorrectOpt && (
+                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                              )}
+                              {hasAnswered && isSelected && !isCorrectOpt && (
+                                <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {hasAnswered && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-muted">
+                          <span>{q.explanation}</span>
+                          {q.time && q.seconds !== undefined && (
+                            <button
+                              type="button"
+                              onClick={() => setStartAtSeconds(q.seconds!)}
+                              className="shrink-0 rounded bg-accent/15 px-2 py-0.5 font-mono font-semibold text-accent hover:bg-accent/25"
+                            >
+                              Review {q.time}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {!aiLoading && aiTab === "ask" && qaAnswer && (
             <div className="border-t border-border pt-3 text-xs leading-relaxed text-ink whitespace-pre-wrap break-words">
               {qaAnswer}
@@ -466,7 +866,11 @@ export default function WatchPage() {
           </p>
           {video.description && (
             <div>
-              <p className={`whitespace-pre-wrap break-words leading-relaxed ${showFullDesc ? "" : "line-clamp-3"}`}>
+              <p
+                className={`whitespace-pre-wrap break-words leading-relaxed ${
+                  showFullDesc ? "" : "line-clamp-3"
+                }`}
+              >
                 {video.description}
               </p>
               <button
