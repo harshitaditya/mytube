@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Ban,
   BookOpen,
   Bookmark,
@@ -15,17 +17,25 @@ import {
   Download,
   ExternalLink,
   EyeOff,
+  Gauge,
   HelpCircle,
+  ListMusic,
+  ListPlus,
   Loader2,
+  Moon,
   Plus,
   RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
+  Sun,
   ThumbsUp,
+  Trash2,
+  X,
   XCircle
 } from "lucide-react";
 import { ApiErrorBanner } from "@/components/ApiErrorBanner";
+import { YouTubePlayer } from "@/components/YouTubePlayer";
 import { useLibraryState } from "@/hooks/useLibraryState";
 import { apiFetch, ClientApiError } from "@/lib/client-api";
 import { formatCompactNumber, formatDuration, formatRelativeDate } from "@/lib/format";
@@ -61,7 +71,20 @@ interface AnalyzeResponse {
   quotaFallback?: boolean;
 }
 
+interface WakeLockSentinelLike {
+  released: boolean;
+  release: () => Promise<void>;
+}
+
+const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+const SLEEP_MINUTES = [0, 15, 30, 45, 60] as const;
 const AI_LOCAL_CACHE_KEY = "mytube_ai_cache_v1";
+
+function formatCountdown(totalSec: number): string {
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
 
 function readClientAiCache(key: string): AnalyzeResponse | null {
   if (typeof window === "undefined") return null;
@@ -132,25 +155,43 @@ function formatNotesMarkdown(notes: AiStudyNotes, videoTitle: string, videoId: s
 
 export default function WatchPage() {
   const { id } = useParams<{ id: string }>();
+  const router = useRouter();
   const {
     region,
     unslop,
     savedIds,
+    queuedIds,
+    playQueue,
     followedIds,
     blockedIds,
     handleToggleWatchLater,
+    handleToggleQueue,
+    handleRemoveFromQueue,
+    handleMoveQueueItem,
+    handleClearQueue,
     handleToggleFollow,
     handleBlockChannel
   } = useLibraryState();
 
   const [data, setData] = useState<VideoDetailResponse | null>(null);
-  const [sidebarTab, setSidebarTab] = useState<"related" | "channel">("related");
+  const [sidebarTab, setSidebarTab] = useState<"related" | "channel" | "queue">("related");
+  const [autoPlayQueue, setAutoPlayQueue] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showFullDesc, setShowFullDesc] = useState(false);
 
-  const [startAtSeconds, setStartAtSeconds] = useState(0);
+  // Player controls: Seek, Speed, Wake Lock, Sleep Timer
+  const [seekRequest, setSeekRequest] = useState<{ seconds: number; nonce: number } | null>(null);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [supportsWakeLock, setSupportsWakeLock] = useState(false);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
 
+  const [sleepSecondsLeft, setSleepSecondsLeft] = useState<number>(0);
+  const [pauseTrigger, setPauseTrigger] = useState<number>(0);
+  const [sleepNotice, setSleepNotice] = useState(false);
+
+  // Copilot state
   const [aiLang, setAiLang] = useState<"english" | "hinglish" | "hindi">("english");
   const [aiTab, setAiTab] = useState<CopilotTab>("summary");
   const [aiLoading, setAiLoading] = useState(false);
@@ -172,11 +213,83 @@ export default function WatchPage() {
   const [questionInput, setQuestionInput] = useState("");
   const [qaAnswer, setQaAnswer] = useState<string | null>(null);
 
+  const jumpToSeconds = (seconds: number) => {
+    setSeekRequest({ seconds, nonce: Date.now() });
+  };
+
+  // Screen Wake Lock detection & lifecycle
+  useEffect(() => {
+    if (typeof navigator === "undefined") return;
+    setSupportsWakeLock("wakeLock" in navigator);
+  }, []);
+
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("wakeLock" in navigator)) return;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: "screen") => Promise<WakeLockSentinelLike> };
+    };
+
+    const requestLock = async () => {
+      if (!wakeLockActive || !nav.wakeLock) return;
+      try {
+        const sentinel = await nav.wakeLock.request("screen");
+        wakeLockRef.current = sentinel;
+      } catch {
+        setWakeLockActive(false);
+      }
+    };
+
+    const releaseLock = async () => {
+      if (wakeLockRef.current && !wakeLockRef.current.released) {
+        try {
+          await wakeLockRef.current.release();
+        } catch {
+          // Ignore release failure
+        }
+      }
+      wakeLockRef.current = null;
+    };
+
+    if (wakeLockActive) {
+      requestLock();
+    } else {
+      releaseLock();
+    }
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible" && wakeLockActive) {
+        requestLock();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      releaseLock();
+    };
+  }, [wakeLockActive]);
+
+  // Sleep Timer countdown
+  useEffect(() => {
+    if (sleepSecondsLeft <= 0) return;
+    const timer = setInterval(() => {
+      setSleepSecondsLeft((prev) => {
+        if (prev <= 1) {
+          setPauseTrigger((n) => n + 1);
+          setSleepNotice(true);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [sleepSecondsLeft]);
+
   const loadVideo = useCallback(async () => {
     if (!id) return;
     setLoading(true);
     setError(null);
-    setStartAtSeconds(0);
+    setSeekRequest(null);
     setSummaryData(null);
     setVerdictData(null);
     setNotesData(null);
@@ -185,6 +298,7 @@ export default function WatchPage() {
     setQaAnswer(null);
     setAiError(null);
     setAiNotice(null);
+    setSleepNotice(false);
 
     try {
       const res = await apiFetch<VideoDetailResponse>(
@@ -202,6 +316,21 @@ export default function WatchPage() {
   useEffect(() => {
     loadVideo();
   }, [loadVideo]);
+
+  const handleVideoEnded = useCallback(() => {
+    if (!autoPlayQueue || playQueue.length === 0) return;
+    const currentIdx = playQueue.findIndex((item) => item.id === id);
+    let nextVideo: VideoItem | undefined;
+    if (currentIdx >= 0) {
+      nextVideo = playQueue[currentIdx + 1];
+      handleRemoveFromQueue(id);
+    } else {
+      nextVideo = playQueue[0];
+    }
+    if (nextVideo) {
+      router.push(`/watch/${nextVideo.id}`);
+    }
+  }, [autoPlayQueue, playQueue, id, handleRemoveFromQueue, router]);
 
   const applyAiResult = (mode: CopilotTab, res: AnalyzeResponse) => {
     if (res.quotaFallback) {
@@ -343,9 +472,12 @@ export default function WatchPage() {
 
   const { video, channel } = data;
   const isSaved = savedIds.has(video.id);
+  const isQueued = queuedIds.has(video.id);
   const isFollowing = followedIds.has(video.channelId);
   const geoBlocked = isRegionBlocked(video, region.country);
-  const showSidebar = !unslop.focusMode && (relatedList.length > 0 || channelList.length > 0);
+  const showSidebar =
+    !unslop.focusMode &&
+    (relatedList.length > 0 || channelList.length > 0 || playQueue.length > 0);
 
   return (
     <div
@@ -354,7 +486,7 @@ export default function WatchPage() {
       }`}
     >
       <div className="space-y-4 min-w-0">
-        {/* Edge-to-edge on small phones, rounded on sm+ */}
+        {/* Video Player (YT IFrame API with privacy-enhanced host) */}
         <div className="relative -mx-4 aspect-video overflow-hidden bg-black sm:mx-0 sm:rounded-xl">
           {video.embeddable === false ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
@@ -372,18 +504,100 @@ export default function WatchPage() {
               </a>
             </div>
           ) : (
-            <iframe
-              key={`${video.id}:${startAtSeconds}`}
-              src={`https://www.youtube-nocookie.com/embed/${video.id}?autoplay=1&rel=0${
-                startAtSeconds > 0 ? `&start=${startAtSeconds}` : ""
-              }`}
+            <YouTubePlayer
+              videoId={video.id}
               title={video.title}
-              className="h-full w-full"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-              allowFullScreen
+              channelTitle={video.channelTitle}
+              thumbnailUrl={video.thumbnailUrl}
+              playbackRate={playbackRate}
+              seekRequest={seekRequest}
+              pauseTrigger={pauseTrigger}
+              onEnded={handleVideoEnded}
             />
           )}
         </div>
+
+        {/* Premium Player Controls: Speed + Keep Screen On + Sleep Timer */}
+        {video.embeddable !== false && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface/80 px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted mr-1">
+                <Gauge className="h-3.5 w-3.5" />
+                <span>Speed</span>
+              </span>
+              {SPEED_OPTIONS.map((rate) => (
+                <button
+                  key={rate}
+                  type="button"
+                  onClick={() => setPlaybackRate(rate)}
+                  className={`h-7 rounded-md px-2 text-[11px] font-semibold transition active:scale-95 ${
+                    playbackRate === rate
+                      ? "bg-white text-black"
+                      : "bg-elevated text-ink hover:bg-[#383838]"
+                  }`}
+                >
+                  {rate}x
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {supportsWakeLock && (
+                <button
+                  type="button"
+                  onClick={() => setWakeLockActive((prev) => !prev)}
+                  title="Prevent phone or laptop screen from sleeping during playback"
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition active:scale-95 ${
+                    wakeLockActive
+                      ? "border-amber-400/50 bg-amber-500/20 text-amber-200"
+                      : "border-border bg-elevated text-ink hover:bg-[#383838]"
+                  }`}
+                >
+                  <Sun className="h-3.5 w-3.5" />
+                  <span>{wakeLockActive ? "Screen Awake: ON" : "Keep Screen On"}</span>
+                </button>
+              )}
+
+              <label className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-elevated px-2.5 text-[11px] font-medium text-ink">
+                <Moon className="h-3.5 w-3.5 text-muted" />
+                <select
+                  aria-label="Sleep timer"
+                  value={sleepSecondsLeft > 0 ? "custom" : "0"}
+                  onChange={(e) => {
+                    const mins = Number(e.target.value);
+                    setSleepNotice(false);
+                    setSleepSecondsLeft(Number.isFinite(mins) && mins > 0 ? mins * 60 : 0);
+                  }}
+                  className="bg-transparent text-[11px] font-medium text-ink focus:outline-none"
+                >
+                  {sleepSecondsLeft > 0 && (
+                    <option value="custom" className="bg-menu text-ink">
+                      Sleep in {formatCountdown(sleepSecondsLeft)}
+                    </option>
+                  )}
+                  {SLEEP_MINUTES.map((m) => (
+                    <option key={m} value={String(m)} className="bg-menu text-ink">
+                      {m === 0 ? "Sleep: Off" : `Sleep ${m}m`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {sleepNotice && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-elevated px-3.5 py-2 text-xs text-ink">
+            <span>Sleep timer ended and paused playback.</span>
+            <button
+              type="button"
+              onClick={() => setSleepNotice(false)}
+              className="text-muted hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {geoBlocked && (
           <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
@@ -450,6 +664,19 @@ export default function WatchPage() {
                   <span>{formatCompactNumber(video.likeCount)}</span>
                 </span>
               )}
+
+              <button
+                type="button"
+                onClick={() => handleToggleQueue(video)}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3.5 text-ink transition active:scale-95 hover:bg-[#383838]"
+              >
+                {isQueued ? (
+                  <Check className="h-3.5 w-3.5 text-accent" />
+                ) : (
+                  <ListPlus className="h-3.5 w-3.5" />
+                )}
+                <span>{isQueued ? "Queued" : "Queue"}</span>
+              </button>
 
               <button
                 type="button"
@@ -635,7 +862,7 @@ export default function WatchPage() {
                       <button
                         key={idx}
                         type="button"
-                        onClick={() => setStartAtSeconds(ch.seconds)}
+                        onClick={() => jumpToSeconds(ch.seconds)}
                         className="rounded-lg border border-border bg-canvas px-2.5 py-1 text-left transition hover:border-accent hover:text-white"
                       >
                         <span className="font-mono font-semibold text-accent">{ch.time}</span>{" "}
@@ -727,7 +954,7 @@ export default function WatchPage() {
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => setStartAtSeconds(sec.seconds)}
+                          onClick={() => jumpToSeconds(sec.seconds)}
                           className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent hover:bg-accent/25"
                         >
                           {sec.time}
@@ -836,7 +1063,7 @@ export default function WatchPage() {
                           {q.time && q.seconds !== undefined && (
                             <button
                               type="button"
-                              onClick={() => setStartAtSeconds(q.seconds!)}
+                              onClick={() => jumpToSeconds(q.seconds!)}
                               className="shrink-0 rounded bg-accent/15 px-2 py-0.5 font-mono font-semibold text-accent hover:bg-accent/25"
                             >
                               Review {q.time}
@@ -885,7 +1112,7 @@ export default function WatchPage() {
         </div>
       </div>
 
-      {/* Right Sidebar */}
+      {/* Right Sidebar: Related, Channel & Play Queue */}
       {unslop.focusMode ? (
         <div className="flex h-fit items-center justify-center gap-2 rounded-xl border border-border bg-surface p-4 text-xs text-muted">
           <EyeOff className="h-3.5 w-3.5" />
@@ -894,7 +1121,7 @@ export default function WatchPage() {
       ) : (
         showSidebar && (
           <aside className="space-y-3 min-w-0">
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               {relatedList.length > 0 && (
                 <button
                   type="button"
@@ -912,8 +1139,8 @@ export default function WatchPage() {
                 <button
                   type="button"
                   onClick={() => setSidebarTab("channel")}
-                  className={`truncate rounded-lg px-3 py-1.5 font-medium transition ${
-                    sidebarTab === "channel" || relatedList.length === 0
+                  className={`max-w-[140px] truncate rounded-lg px-3 py-1.5 font-medium transition ${
+                    sidebarTab === "channel" || (relatedList.length === 0 && sidebarTab !== "queue")
                       ? "bg-ink text-canvas"
                       : "bg-elevated text-ink hover:bg-[#383838]"
                   }`}
@@ -921,43 +1148,175 @@ export default function WatchPage() {
                   From {video.channelTitle}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setSidebarTab("queue")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                  sidebarTab === "queue"
+                    ? "bg-ink text-canvas"
+                    : "bg-elevated text-ink hover:bg-[#383838]"
+                }`}
+              >
+                <ListMusic className="h-3.5 w-3.5" />
+                <span>Queue ({playQueue.length})</span>
+              </button>
             </div>
 
-            <div className="space-y-2.5">
-              {activeSidebarVideos.map((item) => (
-                <Link
-                  key={item.id}
-                  href={`/watch/${item.id}`}
-                  className="group flex gap-2.5 rounded-xl p-1 transition hover:bg-surface"
-                >
-                  <div className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-lg bg-surface sm:w-40">
-                    {item.thumbnailUrl && (
-                      <img
-                        src={item.thumbnailUrl}
-                        alt={item.title}
-                        loading="lazy"
-                        className="h-full w-full object-cover"
-                      />
-                    )}
-                    {item.durationSeconds ? (
-                      <span className="absolute bottom-1 right-1 rounded bg-black/85 px-1 py-0.5 text-[10px] font-medium text-white">
-                        {formatDuration(item.durationSeconds)}
-                      </span>
-                    ) : null}
+            {sidebarTab === "queue" ? (
+              <div className="rounded-xl border border-border bg-surface p-3 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex cursor-pointer items-center gap-2 font-medium text-ink">
+                    <input
+                      type="checkbox"
+                      checked={autoPlayQueue}
+                      onChange={() => setAutoPlayQueue((prev) => !prev)}
+                      className="h-3.5 w-3.5 accent-accent"
+                    />
+                    <span>Auto-play next</span>
+                  </label>
+                  {playQueue.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearQueue}
+                      className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-accent"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
+
+                {playQueue.length === 0 ? (
+                  <p className="py-4 text-center text-muted">
+                    Queue is empty. Tap <strong>+ Queue</strong> on any video card to build an
+                    auto-play playlist.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {playQueue.map((item, idx) => (
+                      <div
+                        key={item.id}
+                        className={`flex items-center gap-2 rounded-lg border p-1.5 ${
+                          item.id === video.id
+                            ? "border-accent/50 bg-accent/10"
+                            : "border-border bg-canvas/60"
+                        }`}
+                      >
+                        <Link
+                          href={`/watch/${item.id}`}
+                          className="relative aspect-video w-24 shrink-0 overflow-hidden rounded bg-surface"
+                        >
+                          {item.thumbnailUrl && (
+                            <img
+                              src={item.thumbnailUrl}
+                              alt={item.title}
+                              className="h-full w-full object-cover"
+                            />
+                          )}
+                        </Link>
+                        <div className="min-w-0 flex-1">
+                          <Link
+                            href={`/watch/${item.id}`}
+                            className="line-clamp-2 text-[11px] font-semibold text-ink hover:text-white"
+                          >
+                            {item.title}
+                          </Link>
+                          <p className="truncate text-[10px] text-muted">{item.channelTitle}</p>
+                        </div>
+                        <div className="flex shrink-0 flex-col gap-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            aria-label="Move up"
+                            onClick={() => handleMoveQueueItem(idx, idx - 1)}
+                            className="rounded p-0.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-30"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === playQueue.length - 1}
+                            aria-label="Move down"
+                            onClick={() => handleMoveQueueItem(idx, idx + 1)}
+                            className="rounded p-0.5 text-muted hover:bg-elevated hover:text-ink disabled:opacity-30"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Remove from queue"
+                            onClick={() => handleRemoveFromQueue(item.id)}
+                            className="rounded p-0.5 text-muted hover:bg-elevated hover:text-accent"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="line-clamp-2 text-xs font-semibold leading-snug text-ink group-hover:text-white">
-                      {item.title}
-                    </p>
-                    <p className="mt-1 truncate text-[11px] text-muted">{item.channelTitle}</p>
-                    <p className="text-[11px] text-muted">
-                      {item.viewCount !== undefined ? `${formatCompactNumber(item.viewCount)} views` : ""}
-                      {item.publishedAt ? ` • ${formatRelativeDate(item.publishedAt)}` : ""}
-                    </p>
-                  </div>
-                </Link>
-              ))}
-            </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {activeSidebarVideos.map((item) => {
+                  const inQueue = queuedIds.has(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className="group flex items-start gap-2.5 rounded-xl p-1 transition hover:bg-surface"
+                    >
+                      <Link
+                        href={`/watch/${item.id}`}
+                        className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-lg bg-surface sm:w-40"
+                      >
+                        {item.thumbnailUrl && (
+                          <img
+                            src={item.thumbnailUrl}
+                            alt={item.title}
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                        )}
+                        {item.durationSeconds ? (
+                          <span className="absolute bottom-1 right-1 rounded bg-black/85 px-1 py-0.5 text-[10px] font-medium text-white">
+                            {formatDuration(item.durationSeconds)}
+                          </span>
+                        ) : null}
+                      </Link>
+                      <div className="min-w-0 flex-1">
+                        <Link
+                          href={`/watch/${item.id}`}
+                          className="line-clamp-2 text-xs font-semibold leading-snug text-ink group-hover:text-white"
+                        >
+                          {item.title}
+                        </Link>
+                        <p className="mt-1 truncate text-[11px] text-muted">{item.channelTitle}</p>
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <p className="truncate text-[11px] text-muted">
+                            {item.viewCount !== undefined
+                              ? `${formatCompactNumber(item.viewCount)} views`
+                              : ""}
+                            {item.publishedAt ? ` • ${formatRelativeDate(item.publishedAt)}` : ""}
+                          </p>
+                          <button
+                            type="button"
+                            title={inQueue ? "Queued" : "Add to Queue"}
+                            onClick={() => handleToggleQueue(item)}
+                            className="shrink-0 rounded p-1 text-muted hover:bg-elevated hover:text-ink"
+                          >
+                            {inQueue ? (
+                              <Check className="h-3.5 w-3.5 text-accent" />
+                            ) : (
+                              <ListPlus className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </aside>
         )
       )}
