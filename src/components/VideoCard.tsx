@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { Ban, Bookmark, BookmarkCheck, Radio } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Ban, Bookmark, BookmarkCheck, Check, ListPlus, Radio } from "lucide-react";
 import { formatCompactNumber, formatDuration, formatRelativeDate } from "@/lib/format";
+import { getPlayQueue, STORAGE_EVENT, togglePlayQueue } from "@/lib/storage";
 import { isRegionBlocked } from "@/lib/unslop";
 import type { VideoItem } from "@/types/youtube";
 
@@ -12,6 +14,8 @@ interface VideoCardProps {
   isSaved: boolean;
   onToggleWatchLater: (video: VideoItem) => void;
   onBlockChannel?: (channel: { id: string; title: string }) => void;
+  isQueued?: boolean;
+  onToggleQueue?: (video: VideoItem) => void;
 }
 
 function getInitials(name: string): string {
@@ -26,8 +30,32 @@ export function VideoCard({
   countryCode,
   isSaved,
   onToggleWatchLater,
-  onBlockChannel
+  onBlockChannel,
+  isQueued: propIsQueued,
+  onToggleQueue
 }: VideoCardProps) {
+  const [localQueued, setLocalQueued] = useState(false);
+
+  useEffect(() => {
+    if (propIsQueued !== undefined) return;
+    const sync = () => {
+      setLocalQueued(getPlayQueue().some((item) => item.id === video.id));
+    };
+    sync();
+    window.addEventListener(STORAGE_EVENT, sync);
+    return () => window.removeEventListener(STORAGE_EVENT, sync);
+  }, [propIsQueued, video.id]);
+
+  const isQueued = propIsQueued ?? localQueued;
+  const handleQueueClick = () => {
+    if (onToggleQueue) {
+      onToggleQueue(video);
+    } else {
+      const res = togglePlayQueue(video);
+      setLocalQueued(res.queued);
+    }
+  };
+
   const durationLabel = formatDuration(video.durationSeconds);
   const isLive = video.liveBroadcastContent === "live";
   const geoBlocked = isRegionBlocked(video, countryCode);
@@ -126,6 +154,18 @@ export function VideoCard({
             </Link>
 
             <div className="flex shrink-0 items-center gap-0.5 opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:transition [@media(hover:hover)]:group-hover:opacity-100">
+              <button
+                type="button"
+                title={isQueued ? "In Play Queue (tap to remove)" : "Add to Play Queue"}
+                onClick={handleQueueClick}
+                className="rounded-full p-1.5 text-muted transition hover:bg-elevated hover:text-ink"
+              >
+                {isQueued ? (
+                  <Check className="h-3.5 w-3.5 text-accent" />
+                ) : (
+                  <ListPlus className="h-3.5 w-3.5" />
+                )}
+              </button>
               <button
                 type="button"
                 title={isSaved ? "Remove from Watch Later" : "Save to Watch Later"}

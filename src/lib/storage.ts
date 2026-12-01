@@ -20,6 +20,7 @@ const KEYS = {
   region: "mytube:region",
   unslop: "mytube:unslop",
   watchLater: "mytube:watch_later",
+  playQueue: "mytube:play_queue",
   history: "mytube:history",
   followed: "mytube:followed_channels",
   blocked: "mytube:blocked_channels",
@@ -88,6 +89,47 @@ export function toggleWatchLater(video: VideoItem): { items: VideoItem[]; saved:
   const next = exists ? current.filter((item) => item.id !== video.id) : [video, ...current];
   writeJson(KEYS.watchLater, next);
   return { items: next, saved: !exists };
+}
+
+export function getPlayQueue(): VideoItem[] {
+  return readJson<VideoItem[]>(KEYS.playQueue, []);
+}
+
+export function togglePlayQueue(video: VideoItem): { items: VideoItem[]; queued: boolean } {
+  const current = getPlayQueue();
+  const exists = current.some((item) => item.id === video.id);
+  const next = exists
+    ? current.filter((item) => item.id !== video.id)
+    : [...current, video].slice(0, 50);
+  writeJson(KEYS.playQueue, next);
+  return { items: next, queued: !exists };
+}
+
+export function removeFromPlayQueue(videoId: string): VideoItem[] {
+  const next = getPlayQueue().filter((item) => item.id !== videoId);
+  writeJson(KEYS.playQueue, next);
+  return next;
+}
+
+export function movePlayQueueItem(fromIndex: number, toIndex: number): VideoItem[] {
+  const current = [...getPlayQueue()];
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= current.length ||
+    toIndex >= current.length ||
+    fromIndex === toIndex
+  ) {
+    return current;
+  }
+  const [moved] = current.splice(fromIndex, 1);
+  current.splice(toIndex, 0, moved);
+  writeJson(KEYS.playQueue, current);
+  return current;
+}
+
+export function clearPlayQueue(): void {
+  writeJson(KEYS.playQueue, []);
 }
 
 export function getWatchHistory(): VideoItem[] {

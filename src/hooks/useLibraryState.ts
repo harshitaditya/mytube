@@ -3,22 +3,27 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   blockChannel,
+  clearPlayQueue,
   DEFAULT_UNSLOP_SETTINGS,
   getBlockedChannels,
   getFollowedChannels,
   getInterests,
+  getPlayQueue,
   getRegionPreference,
   getSearchHistory,
   getSidebarCollapsed,
   getUnslopSettings,
   getWatchHistory,
   getWatchLater,
+  movePlayQueueItem,
+  removeFromPlayQueue,
   removeSearchQuery,
   saveSidebarCollapsed,
   saveUnslopSettings,
   STORAGE_EVENT,
   toggleFollowChannel,
   toggleInterest,
+  togglePlayQueue,
   toggleWatchLater,
   unblockChannel
 } from "@/lib/storage";
@@ -35,6 +40,7 @@ export function useLibraryState() {
   const [region, setRegion] = useState<RegionPreference>({ country: "IN", indiaState: "ALL" });
   const [unslop, setUnslop] = useState<UnslopSettings>(DEFAULT_UNSLOP_SETTINGS);
   const [watchLater, setWatchLater] = useState<VideoItem[]>([]);
+  const [playQueue, setPlayQueue] = useState<VideoItem[]>([]);
   const [history, setHistory] = useState<VideoItem[]>([]);
   const [followed, setFollowed] = useState<FollowedChannel[]>([]);
   const [blocked, setBlocked] = useState<BlockedChannel[]>([]);
@@ -47,6 +53,7 @@ export function useLibraryState() {
     setRegion(getRegionPreference());
     setUnslop(getUnslopSettings());
     setWatchLater(getWatchLater());
+    setPlayQueue(getPlayQueue());
     setHistory(getWatchHistory());
     setFollowed(getFollowedChannels());
     setBlocked(getBlockedChannels());
@@ -63,6 +70,7 @@ export function useLibraryState() {
   }, [syncAll]);
 
   const savedIds = useMemo(() => new Set(watchLater.map((v) => v.id)), [watchLater]);
+  const queuedIds = useMemo(() => new Set(playQueue.map((v) => v.id)), [playQueue]);
   const followedIds = useMemo(() => new Set(followed.map((c) => c.id)), [followed]);
   const blockedIds = useMemo(() => new Set(blocked.map((c) => c.id)), [blocked]);
 
@@ -74,6 +82,26 @@ export function useLibraryState() {
   const handleToggleWatchLater = useCallback((video: VideoItem) => {
     const res = toggleWatchLater(video);
     setWatchLater(res.items);
+  }, []);
+
+  const handleToggleQueue = useCallback((video: VideoItem) => {
+    const res = togglePlayQueue(video);
+    setPlayQueue(res.items);
+  }, []);
+
+  const handleRemoveFromQueue = useCallback((videoId: string) => {
+    const next = removeFromPlayQueue(videoId);
+    setPlayQueue(next);
+  }, []);
+
+  const handleMoveQueueItem = useCallback((fromIndex: number, toIndex: number) => {
+    const next = movePlayQueueItem(fromIndex, toIndex);
+    setPlayQueue(next);
+  }, []);
+
+  const handleClearQueue = useCallback(() => {
+    clearPlayQueue();
+    setPlayQueue([]);
   }, []);
 
   const handleToggleFollow = useCallback(
@@ -122,6 +150,7 @@ export function useLibraryState() {
     region,
     unslop,
     watchLater,
+    playQueue,
     history,
     followed,
     blocked,
@@ -129,10 +158,15 @@ export function useLibraryState() {
     searchHistory,
     sidebarCollapsed,
     savedIds,
+    queuedIds,
     followedIds,
     blockedIds,
     tasteSignals,
     handleToggleWatchLater,
+    handleToggleQueue,
+    handleRemoveFromQueue,
+    handleMoveQueueItem,
+    handleClearQueue,
     handleToggleFollow,
     handleBlockChannel,
     handleUnblockChannel,
