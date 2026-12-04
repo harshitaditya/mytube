@@ -8,9 +8,13 @@ import {
 } from "@/lib/youtube-server";
 import type {
   AiChapter,
+  AiCitedMoment,
   AiNoteSection,
   AiQuizData,
   AiQuizQuestion,
+  AiStructuredAnswer,
+  AiStructuredPoint,
+  AiStructuredSection,
   AiStudyNotes,
   AiVerdict,
   VideoItem
@@ -197,6 +201,7 @@ function parseJsonObject<T>(raw: string): T | null {
 
 function parseTimestampToSeconds(timeStr: string): number {
   const parts = timeStr
+    .replace(/^\[|\]$/g, "")
     .trim()
     .split(":")
     .map((p) => Number(p))
@@ -204,6 +209,345 @@ function parseTimestampToSeconds(timeStr: string): number {
   if (parts.length === 2) return parts[0] * 60 + parts[1];
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   return 0;
+}
+
+function normalizeValidTimestamp(
+  rawTime: unknown,
+  maxDurationSeconds?: number
+): { time: string; seconds: number } | null {
+  if (typeof rawTime !== "string") return null;
+  const cleaned = rawTime.replace(/^\[|\]$/g, "").trim();
+  if (!/^(?:\d{1,2}:)?\d{1,2}:\d{2}$/.test(cleaned)) return null;
+  const parts = cleaned.split(":").map((p) => Number(p));
+  if (parts.some((n) => !Number.isInteger(n) || n < 0)) return null;
+  let seconds = 0;
+  if (parts.length === 2) {
+    const [m, s] = parts;
+    if (s > 59 || m > 599) return null;
+    seconds = m * 60 + s;
+  } else if (parts.length === 3) {
+    const [h, m, s] = parts;
+    if (h > 24 || m > 59 || s > 59) return null;
+    seconds = h * 3600 + m * 60 + s;
+  } else {
+    return null;
+  }
+  if (maxDurationSeconds && maxDurationSeconds > 0 && seconds > maxDurationSeconds + 30) {
+    return null;
+  }
+  return { time: cleaned, seconds };
+}
+
+function stripMarkdownNoise(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/^\s*[-*•]\s+/, "")
+    .trim();
+}
+
+function parseStructuredFromProse(
+  rawText: string,
+  fromMetadataFallback: boolean,
+  durationSeconds?: number
+): AiStructuredAnswer {
+  const cleanedRaw = sanitizeUnicode(
+    rawText
+      .replace(/\(Note:\s*Based on video description[\s\S]*?\)\s*$/i, "")
+      .trim()
+  );
+  const lines = cleanedRaw
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const bulletPoints: AiStructuredPoint[] = [];
+  const proseParagraphs: string[] = [];
+  const citedMap = new Map<string, AiCitedMoment>();
+
+  const collectTimestampsFromLine = (line: string, labelSeed: string): { time?: string; seconds?: number } => {
+    const matches = line.match(/\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/g) ?? [];
+    let firstValid: { time: string; seconds: number } | null = null;
+    for (const token of matches) {
+      const valid = normalizeValidTimestamp(token, durationSeconds);
+      if (!valid) continue;
+      if (!firstValid) firstValid = valid;
+      if (!citedMap.has(valid.time) && citedMap.size < 6) {
+        const cleanLabel = sanitizeUnicode(
+          stripMarkdownNoise(labelSeed)
+            .replace(/\[?(?:\d{1,2}:)?\d{1,2}:\d{2}(?:,\s*(?:\d{1,2}:)?\d{1,2}:\d{2})*\]?/g, "")
+            .replace(/[:\-–|]+$/g, "")
+            .trim(),
+          48
+        );
+        citedMap.set(valid.time, {
+          time: valid.time,
+          seconds: valid.seconds,
+          label: cleanLabel || `Moment at ${valid.time}`
+        });
+      }
+    }
+    return firstValid ? { time: firstValid.time, seconds: firstValid.seconds } : {};
+  };
+
+  for (const line of lines) {
+    const isBullet = /^(?:[-*•]|\d+\.)\s+/.test(line);
+    if (isBullet) {
+      const body = line.replace(/^(?:[-*•]|\d+\.)\s+/, "").trim();
+      const leadMatch = /^\*\*([^*]+?)\*\*[:\-\s]*(.*)$/.exec(body);
+      if (leadMatch) {
+        const lead = sanitizeUnicode(leadMatch[1].replace(/:$/, "").trim(), 60);
+        const detailRaw = leadMatch[2].trim();
+        const ts = collectTimestampsFromLine(body, lead || detailRaw);
+        bulletPoints.push({
+          lead: lead || undefined,
+          detail: sanitizeUnicode(stripMarkdownNoise(detailRaw || lead), 320),
+          ...(ts.time ? { time: ts.time, seconds: ts.seconds } : {})
+        });
+      } else {
+        const colonIdx = body.indexOf(":");
+        const hasShortLead = colonIdx > 2 && colonIdx <= 42;
+        const lead = hasShortLead ? sanitizeUnicode(stripMarkdownNoise(body.slice(0, colonIdx)), 50) : undefined;
+        const detail = hasShortLead
+          ? sanitizeUnicode(stripMarkdownNoise(body.slice(colonIdx + 1)), 320)
+          : sanitizeUnicode(stripMarkdownNoise(body), 320);
+        const ts = collectTimestampsFromLine(body, lead || detail);
+        if (detail) {
+          bulletPoints.push({
+            ...(lead ? { lead } : {}),
+            detail,
+            ...(ts.time ? { time: ts.time, seconds: ts.seconds } : {})
+          });
+        }
+      }
+    } else if (!/^#{1,4}\s/.test(line)) {
+      collectTimestampsFromLine(line, line);
+      proseParagraphs.push(stripMarkdownNoise(line));
+    }
+  }
+
+  const directAnswer =
+    sanitizeUnicode(proseParagraphs[0] || bulletPoints[0]?.detail || cleanedRaw, 420) ||
+    "Summary prepared from available video sources.";
+
+  const sections: AiStructuredSection[] = [];
+  if (bulletPoints.length > 0) {
+    sections.push({
+      title: fromMetadataFallback ? "From Video Metadata & Comments" : "Key Findings",
+      ...(bulletPoints[0].time ? { time: bulletPoints[0].time, seconds: bulletPoints[0].seconds } : {}),
+      points: bulletPoints.slice(0, 6)
+    });
+  } else if (proseParagraphs.length > 1) {
+    sections.push({
+      title: fromMetadataFallback ? "Details from Video Metadata" : "Detailed Breakdown",
+      points: proseParagraphs.slice(1, 5).map((p) => {
+        const ts = collectTimestampsFromLine(p, p);
+        return {
+          detail: sanitizeUnicode(p, 320),
+          ...(ts.time ? { time: ts.time, seconds: ts.seconds } : {})
+        };
+      })
+    });
+  }
+
+  return {
+    directAnswer,
+    sourceLabel: fromMetadataFallback
+      ? "Description & Top Comments"
+      : "Video + Audio + Top Comments",
+    sections,
+    citedMoments: Array.from(citedMap.values()),
+    ...(fromMetadataFallback
+      ? {
+          notMentioned:
+            "Based on official video description & comments because direct frame streaming was unavailable."
+        }
+      : {}),
+    followUps: fromMetadataFallback
+      ? ["Summarize top viewer reactions", "What links or resources are in the description?"]
+      : ["Show the most important moment with timestamps", "Turn this into concise study bullet points"]
+  };
+}
+
+function normalizeStructuredAnswer(params: {
+  rawText: string;
+  fromMetadataFallback: boolean;
+  durationSeconds?: number;
+}): AiStructuredAnswer {
+  const { rawText, fromMetadataFallback, durationSeconds } = params;
+  const parsed = parseJsonObject<{
+    directAnswer?: unknown;
+    sourceLabel?: unknown;
+    sections?: unknown;
+    citedMoments?: unknown;
+    notMentioned?: unknown;
+    followUps?: unknown;
+  }>(rawText);
+
+  if (!parsed || (typeof parsed.directAnswer !== "string" && !Array.isArray(parsed.sections))) {
+    return parseStructuredFromProse(rawText, fromMetadataFallback, durationSeconds);
+  }
+
+  const directAnswer = sanitizeUnicode(
+    stripMarkdownNoise(typeof parsed.directAnswer === "string" ? parsed.directAnswer : ""),
+    520
+  );
+
+  const citedMap = new Map<string, AiCitedMoment>();
+  const sections: AiStructuredSection[] = [];
+
+  if (Array.isArray(parsed.sections)) {
+    for (const rawSec of parsed.sections.slice(0, 4)) {
+      if (!rawSec || typeof rawSec !== "object") continue;
+      const secObj = rawSec as {
+        title?: unknown;
+        time?: unknown;
+        points?: unknown;
+        codeOrQuote?: unknown;
+      };
+      const title = sanitizeUnicode(
+        stripMarkdownNoise(typeof secObj.title === "string" ? secObj.title : "Key Details"),
+        80
+      );
+      const secTs = normalizeValidTimestamp(secObj.time, durationSeconds);
+
+      const points: AiStructuredPoint[] = [];
+      if (Array.isArray(secObj.points)) {
+        for (const rawPt of secObj.points.slice(0, 5)) {
+          if (typeof rawPt === "string") {
+            const detail = sanitizeUnicode(stripMarkdownNoise(rawPt), 320);
+            if (detail) points.push({ detail });
+            continue;
+          }
+          if (!rawPt || typeof rawPt !== "object") continue;
+          const ptObj = rawPt as { lead?: unknown; detail?: unknown; time?: unknown };
+          const detail = sanitizeUnicode(
+            stripMarkdownNoise(typeof ptObj.detail === "string" ? ptObj.detail : ""),
+            320
+          );
+          if (!detail) continue;
+          const lead =
+            typeof ptObj.lead === "string" && ptObj.lead.trim()
+              ? sanitizeUnicode(stripMarkdownNoise(ptObj.lead).replace(/:$/, ""), 70)
+              : undefined;
+          const ptTs = normalizeValidTimestamp(ptObj.time, durationSeconds);
+          if (ptTs && !citedMap.has(ptTs.time) && citedMap.size < 6) {
+            citedMap.set(ptTs.time, {
+              time: ptTs.time,
+              seconds: ptTs.seconds,
+              label: sanitizeUnicode(lead || detail, 48)
+            });
+          }
+          points.push({
+            ...(lead ? { lead } : {}),
+            detail,
+            ...(ptTs ? { time: ptTs.time, seconds: ptTs.seconds } : {})
+          });
+        }
+      }
+
+      if (points.length === 0) continue;
+
+      const codeOrQuote =
+        typeof secObj.codeOrQuote === "string" && secObj.codeOrQuote.trim()
+          ? sanitizeUnicode(secObj.codeOrQuote.trim(), 280)
+          : undefined;
+
+      sections.push({
+        title: title || "Breakdown",
+        ...(secTs ? { time: secTs.time, seconds: secTs.seconds } : {}),
+        points,
+        ...(codeOrQuote ? { codeOrQuote } : {})
+      });
+    }
+  }
+
+  const explicitMoments = new Map<string, AiCitedMoment>();
+  if (Array.isArray(parsed.citedMoments)) {
+    for (const rawMom of parsed.citedMoments.slice(0, 6)) {
+      if (!rawMom || typeof rawMom !== "object") continue;
+      const mObj = rawMom as { time?: unknown; label?: unknown };
+      const ts = normalizeValidTimestamp(mObj.time, durationSeconds);
+      if (!ts || explicitMoments.has(ts.time)) continue;
+      const label = sanitizeUnicode(
+        stripMarkdownNoise(typeof mObj.label === "string" ? mObj.label : `Moment at ${ts.time}`),
+        56
+      );
+      explicitMoments.set(ts.time, {
+        time: ts.time,
+        seconds: ts.seconds,
+        label: label || `Moment at ${ts.time}`
+      });
+    }
+  }
+
+  for (const [t, m] of citedMap.entries()) {
+    if (!explicitMoments.has(t) && explicitMoments.size < 6) {
+      explicitMoments.set(t, m);
+    }
+  }
+
+  const rawGap =
+    typeof parsed.notMentioned === "string" ? sanitizeUnicode(parsed.notMentioned.trim(), 280) : "";
+  const notMentioned =
+    rawGap && !/^(none|n\/a|null|no gaps?)\.?$/i.test(rawGap)
+      ? rawGap
+      : fromMetadataFallback
+        ? "Answered from official YouTube description & comments (direct frame analysis unavailable)."
+        : undefined;
+
+  const followUps: string[] = [];
+  if (Array.isArray(parsed.followUps)) {
+    for (const f of parsed.followUps) {
+      if (typeof f !== "string") continue;
+      const cleaned = sanitizeUnicode(stripMarkdownNoise(f), 90);
+      if (cleaned && !followUps.includes(cleaned)) followUps.push(cleaned);
+      if (followUps.length >= 3) break;
+    }
+  }
+  if (followUps.length === 0) {
+    followUps.push(
+      ...(fromMetadataFallback
+        ? ["Summarize top viewer reactions", "What links or topics are in the description?"]
+        : ["Break down the key steps in more detail", "Quiz me on what was just explained"])
+    );
+  }
+
+  if (!directAnswer && sections.length === 0) {
+    return parseStructuredFromProse(rawText, fromMetadataFallback, durationSeconds);
+  }
+
+  return {
+    directAnswer: directAnswer || sections[0]?.points[0]?.detail || "Response ready.",
+    sourceLabel: fromMetadataFallback
+      ? "Description & Top Comments"
+      : "Video + Audio + Top Comments",
+    sections,
+    citedMoments: Array.from(explicitMoments.values()),
+    ...(notMentioned ? { notMentioned } : {}),
+    followUps
+  };
+}
+
+function formatStructuredAnswerAsText(sa: AiStructuredAnswer): string {
+  const lines: string[] = [sa.directAnswer];
+  for (const sec of sa.sections) {
+    lines.push("");
+    lines.push(`${sec.title}${sec.time ? ` [${sec.time}]` : ""}:`);
+    for (const pt of sec.points) {
+      const leadPart = pt.lead ? `${pt.lead}: ` : "";
+      const timePart = pt.time ? ` [${pt.time}]` : "";
+      lines.push(`- ${leadPart}${pt.detail}${timePart}`);
+    }
+    if (sec.codeOrQuote) {
+      lines.push(`  > ${sec.codeOrQuote}`);
+    }
+  }
+  if (sa.notMentioned) {
+    lines.push("");
+    lines.push(`Note: ${sa.notMentioned}`);
+  }
+  return lines.join("\n").trim();
 }
 
 function extractChaptersFromDescription(description: string): AiChapter[] {
@@ -292,6 +636,7 @@ function buildDeterministicVideoFallback(params: {
   chapters?: AiChapter[];
   verdict?: AiVerdict;
   answer?: string;
+  structuredAnswer?: AiStructuredAnswer;
   notes?: AiStudyNotes;
   quiz?: AiQuizData;
   fromMetadataFallback: boolean;
@@ -454,20 +799,82 @@ function buildDeterministicVideoFallback(params: {
   const bodyLines =
     matchedDesc.length > 0
       ? matchedDesc.slice(0, 3)
-      : cleanLines.slice(0, 2);
+      : cleanLines.slice(0, 3);
 
-  const commentNote =
-    matchedComments.length > 0
-      ? `\n\nRelevant comments:\n${matchedComments.slice(0, 2).map((c) => `• ${c}`).join("\n")}`
-      : "";
+  const commentList =
+    matchedComments.length > 0 ? matchedComments.slice(0, 3) : comments.slice(0, 3);
 
-  const chapterSummary =
-    chapters.length > 0
-      ? `\n\nChapters:\n${chapters.map((c) => `• [${c.time}] ${c.label}`).join("\n")}`
-      : "";
+  const sections: AiStructuredSection[] = [];
+  if (bodyLines.length > 0) {
+    sections.push({
+      title: "Official Video Details",
+      points: bodyLines.map((line) => ({
+        detail: sanitizeUnicode(line, 260)
+      }))
+    });
+  }
+  if (commentList.length > 0) {
+    sections.push({
+      title: "Top Viewer Comments",
+      points: commentList.map((c) => {
+        const colonIdx = c.indexOf(":");
+        if (colonIdx > 1 && colonIdx < 42) {
+          return {
+            lead: sanitizeUnicode(c.slice(0, colonIdx), 42),
+            detail: sanitizeUnicode(c.slice(colonIdx + 1).trim(), 220)
+          };
+        }
+        return { detail: sanitizeUnicode(c, 220) };
+      })
+    });
+  }
+  if (chapters.length > 0) {
+    sections.push({
+      title: "Creator Chapter Timeline",
+      time: chapters[0].time,
+      seconds: chapters[0].seconds,
+      points: chapters.slice(0, 5).map((ch) => ({
+        lead: ch.label,
+        detail: "Marked by creator in video description",
+        time: ch.time,
+        seconds: ch.seconds
+      }))
+    });
+  }
+
+  const structuredAnswer: AiStructuredAnswer = {
+    directAnswer: `"${video.title}" by ${video.channelTitle} (${durationLabel}, ${viewsLabel}). Instant structured summary prepared from official YouTube metadata and viewer comments.`,
+    sourceLabel: "Instant Metadata & Comments Fallback",
+    sections:
+      sections.length > 0
+        ? sections
+        : [
+            {
+              title: "Video Metadata",
+              points: [
+                {
+                  lead: "Channel",
+                  detail: `${video.channelTitle} (${durationLabel}, ${viewsLabel})`
+                }
+              ]
+            }
+          ],
+    citedMoments: chapters.slice(0, 6).map((ch) => ({
+      time: ch.time,
+      seconds: ch.seconds,
+      label: ch.label
+    })),
+    notMentioned:
+      "Live Gemini stream analysis exceeded the response deadline or cooldown limit, so frame-by-frame timeline answers are omitted in this turn.",
+    followUps: [
+      "Summarize viewer reactions from top comments",
+      "Create structured study notes from description"
+    ]
+  };
 
   return {
-    answer: `Based on official details for "${video.title}" by ${video.channelTitle} (${durationLabel}):\n${bodyLines.join("\n") || "No detailed transcript lines were available in the description."}${commentNote}${chapterSummary}\n\n(Note: Live Gemini video quota/stream timed out or cooled down, so this instant reply used official YouTube metadata & comments.)`,
+    answer: formatStructuredAnswerAsText(structuredAnswer),
+    structuredAnswer,
     fromMetadataFallback: true,
     quotaFallback: true
   };
@@ -550,11 +957,9 @@ async function callTextWithFallback(
         markModelCooldownIfQuota(keyIdx, model, msg);
         console.error(`[gemini] text key#${keyIdx + 1} ${model} failed:`, msg);
 
-        // If the prompt itself returned 400 Invalid JSON, break out instead of wasting time
         if (msg.includes("400") && msg.includes("Invalid JSON")) {
           return null;
         }
-        // Only try generateContent if not a rate-limit/timeout/400/404 issue and budget permits
         if (
           !msg.includes("429") &&
           !msg.includes("503") &&
@@ -642,11 +1047,9 @@ async function callWithVideoFallback(params: {
   const grounding = await fetchVideoGroundingPackage(videoId);
   const durationSeconds = grounding.video?.durationSeconds ?? 0;
 
-  // Overall request deadline budget (~30s total) so UI never hangs 60-150s on long/503 videos
   const overallDeadline = Date.now() + 30000;
   const videoDeadline = Date.now() + 21000;
 
-  // Step 0: Fast stateful follow-up continuation (14s cap) when video context is already cached
   if (mode === "ask" && previousInteractionId && preferredModel) {
     for (let keyIdx = 0; keyIdx < keys.length; keyIdx++) {
       if (isCoolingDown(keyIdx, preferredModel)) continue;
@@ -685,15 +1088,11 @@ async function callWithVideoFallback(params: {
         const msg = describeError(err);
         markModelCooldownIfQuota(keyIdx, preferredModel, msg);
         console.error(`[gemini] continuation key#${keyIdx + 1} (${preferredModel}) failed:`, msg);
-        // Only try continuation once across first non-cooling key before cleanly falling back
         break;
       }
     }
   }
 
-  // Adaptive token-safe video strategy:
-  // - Short clips (<5 min): low-res static for speed (or medium on Ask)
-  // - Long videos (>=5 min): agentic mode (up to 88% fewer tokens)
   const isShortClip = durationSeconds > 0 && durationSeconds < 300;
   const fullTextPrompt = buildConversationReplayPrompt(prompt, grounding.groundingBlock, history);
 
@@ -765,8 +1164,6 @@ async function callWithVideoFallback(params: {
           stoppedDueToTimeout = true;
           break;
         }
-        // If processing this video timed out (~18s), skip retrying slow video across remaining models
-        // and immediately serve fast grounded metadata+comments analysis instead of stalling 60-150s
         if (msg.includes("timed out") || msg.includes("aborted")) {
           stoppedDueToTimeout = true;
           break;
@@ -775,7 +1172,6 @@ async function callWithVideoFallback(params: {
     }
   }
 
-  // Fallback to fast grounded YouTube metadata + comments via text models within remaining budget
   const textBudget = Math.max(6000, overallDeadline - Date.now());
   if (grounding.video && textBudget >= 4000) {
     const safePrompt = buildConversationReplayPrompt(
@@ -869,17 +1265,60 @@ Include 4 or 5 questions, each with exactly 4 distinct options and valid 0-3 cor
   const q = sanitizeUnicode((question || "").trim(), 500) || "Summarize every key topic covered in this video.";
   if (metadataSafe) {
     return `${langNote}
-Answer the user's question strictly from the official YouTube description and top comments above. Do not fabricate timestamps or unseen screen contents; if a detail is absent from the metadata/comments, state clearly that direct video inspection is needed for that exact part.
+Answer the user's question strictly from the official YouTube description and top comments above. Do not fabricate timestamps or unseen screen contents.
+Return ONLY valid JSON (no markdown code fences around the JSON) with this exact shape:
+{
+  "directAnswer": "1-2 clear sentences directly answering the user's question from the description/comments.",
+  "sections": [
+    {
+      "title": "Short Topic Heading (2-5 words)",
+      "points": [
+        { "lead": "Short label", "detail": "Clear grounded fact from description or comments." }
+      ]
+    }
+  ],
+  "citedMoments": [],
+  "notMentioned": "Mention clearly what could not be checked without direct video playback.",
+  "followUps": ["Concise follow-up question 1", "Concise follow-up question 2"]
+}
+Only include a "time" string (MM:SS) on a point or inside citedMoments if that timestamp literally appears in the description or comments.
 
 User Question: ${q}`;
   }
 
   return `${langNote}
 You are acting as a strict NotebookLM-style assistant grounded ONLY in this YouTube video (its spoken audio, on-screen slides/text/code/visuals, official description, and pinned/top comments provided).
+Return ONLY valid JSON (no prose outside the JSON object) with this exact shape:
+{
+  "directAnswer": "1-2 concise sentences directly answering the user's question clearly.",
+  "sections": [
+    {
+      "title": "Short scannable section heading (2-5 words)",
+      "time": "00:15",
+      "points": [
+        {
+          "lead": "Short topic label",
+          "detail": "Specific grounded explanation without markdown ** or * syntax.",
+          "time": "00:15"
+        }
+      ],
+      "codeOrQuote": "Optional short verbatim quote, CLI command, API name, or code shown (omit if none)"
+    }
+  ],
+  "citedMoments": [
+    { "time": "00:15", "label": "3-6 word moment summary" }
+  ],
+  "notMentioned": "Optional single sentence ONLY if part of the question is absent from the video/comments; omit or empty string if fully covered.",
+  "followUps": [
+    "Specific follow-up question 1",
+    "Specific follow-up question 2",
+    "Specific follow-up question 3"
+  ]
+}
 Rules:
-1. Answer the user's question thoroughly and accurately from the video sources.
-2. Always include clickable inline timestamps like [02:15] whenever citing a moment, step, quote, or screen detail.
-3. If the requested information is NOT mentioned or shown anywhere in the video, description, or comments, explicitly state that it is not covered in this video rather than guessing.
+1. Never put raw markdown stars (* or **) inside text values.
+2. Include 1 to 4 focused sections and 2 to 5 citedMoments with exact MM:SS timestamps verified from the video.
+3. If the question asks for something not covered in the video, state that in "directAnswer" and "notMentioned" rather than guessing.
 
 User Question: ${q}`;
 }
@@ -898,6 +1337,7 @@ export async function analyzeYouTubeVideo(params: {
   chapters?: AiChapter[];
   verdict?: AiVerdict;
   answer?: string;
+  structuredAnswer?: AiStructuredAnswer;
   notes?: AiStudyNotes;
   quiz?: AiQuizData;
   interactionId?: string;
@@ -942,7 +1382,6 @@ export async function analyzeYouTubeVideo(params: {
       history: params.history
     });
 
-  // Zero-error deterministic fallback if all Gemini quotas/models are exhausted
   if (!text) {
     if (grounding.video) {
       return buildDeterministicVideoFallback({
@@ -960,10 +1399,14 @@ export async function analyzeYouTubeVideo(params: {
   }
 
   if (params.mode === "ask") {
+    const structuredAnswer = normalizeStructuredAnswer({
+      rawText: text,
+      fromMetadataFallback,
+      durationSeconds: grounding.video?.durationSeconds
+    });
     return {
-      answer: fromMetadataFallback
-        ? `${text}\n\n(Note: Based on video description & comments because direct video stream analysis was temporarily unavailable.)`
-        : text,
+      answer: formatStructuredAnswerAsText(structuredAnswer),
+      structuredAnswer,
       interactionId: fromMetadataFallback ? undefined : interactionId,
       modelUsed: fromMetadataFallback ? undefined : modelUsed,
       fromMetadataFallback

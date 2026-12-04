@@ -131,10 +131,41 @@ export interface AiQuizData {
   questions: AiQuizQuestion[];
 }
 
+export interface AiStructuredPoint {
+  lead?: string;
+  detail: string;
+  time?: string;
+  seconds?: number;
+}
+
+export interface AiStructuredSection {
+  title: string;
+  time?: string;
+  seconds?: number;
+  points: AiStructuredPoint[];
+  codeOrQuote?: string;
+}
+
+export interface AiCitedMoment {
+  time: string;
+  seconds: number;
+  label: string;
+}
+
+export interface AiStructuredAnswer {
+  directAnswer: string;
+  sourceLabel?: string;
+  sections: AiStructuredSection[];
+  citedMoments: AiCitedMoment[];
+  notMentioned?: string;
+  followUps: string[];
+}
+
 export interface AiChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
+  structured?: AiStructuredAnswer;
   createdAt: string;
   fromMetadataFallback?: boolean;
   quotaFallback?: boolean;

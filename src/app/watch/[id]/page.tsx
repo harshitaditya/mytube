@@ -45,7 +45,10 @@ import { filterVideos, isRegionBlocked } from "@/lib/unslop";
 import type {
   AiChapter,
   AiChatTurn,
+  AiCitedMoment,
   AiQuizData,
+  AiStructuredAnswer,
+  AiStructuredPoint,
   AiStudyNotes,
   AiVerdict,
   ChannelItem,
@@ -67,6 +70,7 @@ interface AnalyzeResponse {
   chapters?: AiChapter[];
   verdict?: AiVerdict;
   answer?: string;
+  structuredAnswer?: AiStructuredAnswer;
   notes?: AiStudyNotes;
   quiz?: AiQuizData;
   interactionId?: string;
@@ -122,9 +126,10 @@ function parseTimestampTokenToSeconds(token: string): number | null {
   return null;
 }
 
-function renderCitedText(
+function renderTimestampSegments(
   text: string,
-  onJump: (seconds: number) => void
+  onJump: (seconds: number) => void,
+  keyPrefix: string
 ): React.ReactNode {
   const splitRegex = /(\[?(?:\d{1,2}:)?\d{1,2}:\d{2}\]?)/g;
   const parts = text.split(splitRegex);
@@ -134,18 +139,129 @@ function renderCitedText(
       const displayTime = part.replace(/^\[|\]$/g, "");
       return (
         <button
-          key={idx}
+          key={`${keyPrefix}-ts-${idx}`}
           type="button"
           onClick={() => onJump(seconds)}
           title={`Jump to ${displayTime}`}
-          className="mx-0.5 inline-flex items-center rounded bg-accent/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent transition hover:bg-accent/35"
+          className="mx-0.5 inline-flex items-center gap-0.5 rounded bg-accent/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent transition hover:bg-accent/35"
         >
-          {displayTime}
+          <span>▶</span>
+          <span>{displayTime}</span>
         </button>
       );
     }
-    return <Fragment key={idx}>{part}</Fragment>;
+    return <Fragment key={`${keyPrefix}-txt-${idx}`}>{part}</Fragment>;
   });
+}
+
+function renderCitedText(
+  text: string,
+  onJump: (seconds: number) => void
+): React.ReactNode {
+  const boldParts = text.split(/(\*\*[^*\n]{1,140}\*\*)/g);
+  return boldParts.map((segment, bIdx) => {
+    if (segment.startsWith("**") && segment.endsWith("**") && segment.length > 4) {
+      const inner = segment.slice(2, -2);
+      return (
+        <strong key={`b-${bIdx}`} className="font-semibold text-white">
+          {renderTimestampSegments(inner, onJump, `b-${bIdx}`)}
+        </strong>
+      );
+    }
+    return <Fragment key={`p-${bIdx}`}>{renderTimestampSegments(segment, onJump, `p-${bIdx}`)}</Fragment>;
+  });
+}
+
+/**
+ * Fallback parser so plain-text assistant turns saved before the structured upgrade
+ * still render cleanly in cards instead of raw markdown bullets.
+ */
+function structureLegacyProseTurn(turn: AiChatTurn): AiStructuredAnswer {
+  if (turn.structured) return turn.structured;
+
+  const cleaned = turn.content
+    .replace(/\(Note:\s*Based on video description[\s\S]*?\)\s*$/i, "")
+    .trim();
+  const lines = cleaned
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const points: AiStructuredPoint[] = [];
+  const paragraphs: string[] = [];
+  const citedMap = new Map<string, AiCitedMoment>();
+
+  const collectMoments = (line: string, seed: string): { time?: string; seconds?: number } => {
+    const tokens = line.match(/\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/g) ?? [];
+    let first: { time: string; seconds: number } | null = null;
+    for (const tok of tokens) {
+      const secs = parseTimestampTokenToSeconds(tok);
+      if (secs === null) continue;
+      if (!first) first = { time: tok, seconds: secs };
+      if (!citedMap.has(tok) && citedMap.size < 6) {
+        const label = seed
+          .replace(/\*\*/g, "")
+          .replace(/\[?(?:\d{1,2}:)?\d{1,2}:\d{2}(?:,\s*(?:\d{1,2}:)?\d{1,2}:\d{2})*\]?/g, "")
+          .replace(/[:\-–|•]+$/g, "")
+          .trim()
+          .slice(0, 48);
+        citedMap.set(tok, {
+          time: tok,
+          seconds: secs,
+          label: label || `Moment at ${tok}`
+        });
+      }
+    }
+    return first ? { time: first.time, seconds: first.seconds } : {};
+  };
+
+  for (const line of lines) {
+    if (/^(?:[-*•]|\d+\.)\s+/.test(line)) {
+      const body = line.replace(/^(?:[-*•]|\d+\.)\s+/, "").trim();
+      const m = /^\*\*([^*]+?)\*\*[:\-\s]*(.*)$/.exec(body);
+      const ts = collectMoments(body, m ? m[1] : body);
+      if (m) {
+        points.push({
+          lead: m[1].replace(/:$/, "").trim(),
+          detail: (m[2] || m[1]).replace(/\*\*/g, "").trim(),
+          ...(ts.time ? { time: ts.time, seconds: ts.seconds } : {})
+        });
+      } else {
+        points.push({
+          detail: body.replace(/\*\*/g, "").trim(),
+          ...(ts.time ? { time: ts.time, seconds: ts.seconds } : {})
+        });
+      }
+    } else {
+      collectMoments(line, line);
+      paragraphs.push(line.replace(/\*\*/g, ""));
+    }
+  }
+
+  return {
+    directAnswer: paragraphs[0] || points[0]?.detail || cleaned,
+    sourceLabel: turn.quotaFallback
+      ? "Instant Metadata & Comments Fallback"
+      : turn.fromMetadataFallback
+        ? "Description & Top Comments"
+        : "Video + Audio + Top Comments",
+    sections:
+      points.length > 0
+        ? [{ title: "Key Points", points }]
+        : paragraphs.length > 1
+          ? [
+              {
+                title: "Details",
+                points: paragraphs.slice(1).map((p) => ({ detail: p }))
+              }
+            ]
+          : [],
+    citedMoments: Array.from(citedMap.values()),
+    ...(turn.fromMetadataFallback
+      ? { notMentioned: "Based on video description & top comments." }
+      : {}),
+    followUps: []
+  };
 }
 
 function readClientAiCache(key: string): AnalyzeResponse | null {
@@ -253,6 +369,33 @@ function formatNotesMarkdown(notes: AiStudyNotes, videoTitle: string, videoId: s
   return lines.join("\n");
 }
 
+function formatTurnMarkdown(turn: AiChatTurn): string {
+  if (turn.role === "user") return `**You:** ${turn.content}`;
+  const sa = turn.structured;
+  if (!sa) return `**Notebook Copilot:** ${turn.content}`;
+  const lines: string[] = [`**Notebook Copilot — Direct Answer:** ${sa.directAnswer}`];
+  for (const sec of sa.sections) {
+    lines.push(`\n#### ${sec.title}${sec.time ? ` [${sec.time}]` : ""}`);
+    for (const pt of sec.points) {
+      const lead = pt.lead ? `**${pt.lead}:** ` : "";
+      const time = pt.time ? ` [${pt.time}]` : "";
+      lines.push(`- ${lead}${pt.detail}${time}`);
+    }
+    if (sec.codeOrQuote) {
+      lines.push(`> \`${sec.codeOrQuote}\``);
+    }
+  }
+  if (sa.citedMoments.length > 0) {
+    lines.push(
+      `\n**Cited Moments:** ${sa.citedMoments.map((m) => `[${m.time}] ${m.label}`).join(" • ")}`
+    );
+  }
+  if (sa.notMentioned) {
+    lines.push(`\n*Note: ${sa.notMentioned}*`);
+  }
+  return lines.join("\n");
+}
+
 export default function WatchPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
@@ -297,6 +440,7 @@ export default function WatchPage() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [aiSourceMode, setAiSourceMode] = useState<"live" | "metadata" | "quota">("live");
 
   const [summaryData, setSummaryData] = useState<{
     summary: string;
@@ -398,10 +542,19 @@ export default function WatchPage() {
       setChatTurns(saved.turns);
       setInteractionId(saved.interactionId);
       setModelUsed(saved.modelUsed);
+      const lastAssistant = [...saved.turns].reverse().find((t) => t.role === "assistant");
+      if (lastAssistant?.quotaFallback) {
+        setAiSourceMode("quota");
+      } else if (lastAssistant?.fromMetadataFallback) {
+        setAiSourceMode("metadata");
+      } else {
+        setAiSourceMode("live");
+      }
     } else {
       setChatTurns([]);
       setInteractionId(undefined);
       setModelUsed(undefined);
+      setAiSourceMode("live");
     }
   }, [id, aiLang]);
 
@@ -423,6 +576,7 @@ export default function WatchPage() {
     setQuizAnswers({});
     setAiError(null);
     setAiNotice(null);
+    setAiSourceMode("live");
     setSleepNotice(false);
 
     try {
@@ -459,12 +613,15 @@ export default function WatchPage() {
 
   const applyAiResult = (mode: CopilotTab, res: AnalyzeResponse) => {
     if (res.quotaFallback) {
+      setAiSourceMode("quota");
       setAiNotice(
-        "Free Tier AI daily quota is cooling down — generated instant results from official YouTube chapters, description & comments."
+        "Live AI stream cooled down or exceeded the time budget — showing structured results from official YouTube chapters, description & comments."
       );
     } else if (res.fromMetadataFallback) {
-      setAiNotice("Grounded using official video description & comments.");
+      setAiSourceMode("metadata");
+      setAiNotice("Grounded using official video description & top comments.");
     } else {
+      setAiSourceMode("live");
       setAiNotice(null);
     }
 
@@ -523,7 +680,8 @@ export default function WatchPage() {
         const assistantTurn: AiChatTurn = {
           id: `a_${Date.now()}`,
           role: "assistant",
-          content: res.answer || "No answer returned.",
+          content: res.answer || res.structuredAnswer?.directAnswer || "No answer returned.",
+          structured: res.structuredAnswer,
           createdAt: new Date().toISOString(),
           fromMetadataFallback: res.fromMetadataFallback,
           quotaFallback: res.quotaFallback
@@ -589,6 +747,7 @@ export default function WatchPage() {
     setModelUsed(undefined);
     setAiError(null);
     setAiNotice(null);
+    setAiSourceMode("live");
     writeNotebookThread(`${id}:${aiLang}`, null);
   };
 
@@ -598,9 +757,7 @@ export default function WatchPage() {
       `# MyTube Notebook Chat — ${data.video.title}`,
       `https://www.youtube.com/watch?v=${data.video.id}`,
       "",
-      ...chatTurns.map((t) =>
-        t.role === "user" ? `**You:** ${t.content}` : `**Copilot:** ${t.content}\n`
-      )
+      ...chatTurns.map((t) => formatTurnMarkdown(t) + "\n")
     ].join("\n");
     try {
       await navigator.clipboard.writeText(text);
@@ -667,6 +824,13 @@ export default function WatchPage() {
     });
     return { answered, correct, total: quizData.questions.length };
   }, [quizData, quizAnswers]);
+
+  const latestAssistantTurnId = useMemo(() => {
+    for (let i = chatTurns.length - 1; i >= 0; i--) {
+      if (chatTurns[i].role === "assistant") return chatTurns[i].id;
+    }
+    return null;
+  }, [chatTurns]);
 
   if (loading) {
     return (
@@ -930,15 +1094,37 @@ export default function WatchPage() {
           </div>
         </div>
 
-        {/* NotebookLM-Style Video Copilot (Notebook Chat + Summary + Verdict + Study Notes + Quiz Me) */}
-        <section className="rounded-xl border border-border bg-surface p-3.5 sm:p-4 space-y-3">
-          <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-accent" />
-              <div>
-                <h2 className="text-sm font-semibold text-white">AI Video Notebook Copilot</h2>
-                <p className="text-[11px] text-muted">
-                  Grounded in video, description &amp; top comments • remembers follow-ups
+        {/* Structured AI Video Notebook Copilot */}
+        <section className="rounded-2xl border border-border bg-surface p-3.5 sm:p-4 space-y-3.5">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent text-white">
+                <Sparkles className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-bold text-white sm:text-base">
+                    AI Video Notebook Copilot
+                  </h2>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                      aiSourceMode === "live"
+                        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                        : "border-amber-500/35 bg-amber-500/10 text-amber-200"
+                    }`}
+                  >
+                    <span>●</span>
+                    <span>
+                      {aiSourceMode === "quota"
+                        ? "Fallback: Description & Comments"
+                        : aiSourceMode === "metadata"
+                          ? "Grounded: Description & Comments"
+                          : "Grounded: Video + Audio + Comments"}
+                    </span>
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-muted">
+                  Structured answers with TL;DR, topic cards, key quotes &amp; clickable timeline evidence
                 </p>
               </div>
             </div>
@@ -950,81 +1136,85 @@ export default function WatchPage() {
                 onChange={(e) =>
                   setAiLang(e.target.value as "english" | "hinglish" | "hindi")
                 }
-                className="h-8 rounded-lg border border-border bg-canvas px-2.5 text-xs text-ink focus:outline-none"
+                className="h-8 rounded-lg border border-border bg-canvas px-2.5 text-xs font-medium text-ink focus:outline-none"
               >
                 <option value="english">English</option>
                 <option value="hinglish">Hinglish</option>
                 <option value="hindi">Hindi</option>
               </select>
 
-              <button
-                type="button"
-                onClick={() => setAiTab("ask")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
-                  aiTab === "ask"
-                    ? "bg-ink text-canvas"
-                    : "bg-elevated text-ink hover:bg-[#383838]"
-                }`}
-              >
-                <MessageSquare className="h-3.5 w-3.5" />
-                <span>Notebook Chat{chatTurns.length > 0 ? ` (${Math.ceil(chatTurns.length / 2)})` : ""}</span>
-              </button>
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setAiTab("ask")}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
+                    aiTab === "ask"
+                      ? "bg-ink text-canvas"
+                      : "bg-elevated text-ink hover:bg-[#383838]"
+                  }`}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>
+                    Notebook Chat{chatTurns.length > 0 ? ` (${Math.ceil(chatTurns.length / 2)})` : ""}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                disabled={aiLoading}
-                onClick={() => runAiAnalyze("summary")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
-                  aiTab === "summary" && summaryData
-                    ? "bg-ink text-canvas"
-                    : "bg-elevated text-ink hover:bg-[#383838]"
-                }`}
-              >
-                <Clock className="h-3.5 w-3.5" />
-                <span>Summarize</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() => runAiAnalyze("summary")}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
+                    aiTab === "summary" && summaryData
+                      ? "bg-ink text-canvas"
+                      : "bg-elevated text-ink hover:bg-[#383838]"
+                  }`}
+                >
+                  <Clock className="h-3.5 w-3.5" />
+                  <span>Summarize</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={aiLoading}
-                onClick={() => runAiAnalyze("verdict")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
-                  aiTab === "verdict" && verdictData
-                    ? "bg-ink text-canvas"
-                    : "bg-elevated text-ink hover:bg-[#383838]"
-                }`}
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                <span>Worth Watching?</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() => runAiAnalyze("verdict")}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
+                    aiTab === "verdict" && verdictData
+                      ? "bg-ink text-canvas"
+                      : "bg-elevated text-ink hover:bg-[#383838]"
+                  }`}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>Verdict</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={aiLoading}
-                onClick={() => runAiAnalyze("notes")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
-                  aiTab === "notes" && notesData
-                    ? "bg-ink text-canvas"
-                    : "bg-elevated text-ink hover:bg-[#383838]"
-                }`}
-              >
-                <BookOpen className="h-3.5 w-3.5" />
-                <span>Study Notes</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() => runAiAnalyze("notes")}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
+                    aiTab === "notes" && notesData
+                      ? "bg-ink text-canvas"
+                      : "bg-elevated text-ink hover:bg-[#383838]"
+                  }`}
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>Study Notes</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={aiLoading}
-                onClick={() => runAiAnalyze("quiz")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
-                  aiTab === "quiz" && quizData
-                    ? "bg-ink text-canvas"
-                    : "bg-elevated text-ink hover:bg-[#383838]"
-                }`}
-              >
-                <HelpCircle className="h-3.5 w-3.5" />
-                <span>Quiz Me</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() => runAiAnalyze("quiz")}
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
+                    aiTab === "quiz" && quizData
+                      ? "bg-ink text-canvas"
+                      : "bg-elevated text-ink hover:bg-[#383838]"
+                  }`}
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                  <span>Quiz Me</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1042,21 +1232,21 @@ export default function WatchPage() {
               placeholder={
                 chatTurns.length > 0
                   ? "Ask a follow-up question about this video..."
-                  : "Ask anything about this video (steps, code, quotes, timestamps)..."
+                  : "Ask anything about this video (steps, tools, code, quotes, timestamps)..."
               }
-              className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-canvas px-3 text-xs text-ink placeholder:text-muted focus:border-ink/40 focus:outline-none"
+              className="h-10 min-w-0 flex-1 rounded-xl border border-border bg-canvas px-3.5 text-xs sm:text-sm text-ink placeholder:text-muted focus:border-ink/40 focus:outline-none"
             />
             <button
               type="submit"
               disabled={aiLoading || !questionInput.trim()}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-medium text-white transition active:scale-95 hover:opacity-90 disabled:opacity-50"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-white transition active:scale-95 hover:opacity-90 disabled:opacity-50"
             >
               {aiLoading && aiTab === "ask" ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Send className="h-3.5 w-3.5" />
               )}
-              <span>Ask</span>
+              <span>Ask Copilot</span>
             </button>
           </form>
 
@@ -1069,7 +1259,7 @@ export default function WatchPage() {
                   type="button"
                   disabled={aiLoading}
                   onClick={() => runAiAnalyze("ask", starter)}
-                  className="rounded-full border border-border bg-canvas/80 px-2.5 py-1 text-[11px] text-ink transition hover:border-accent hover:text-white"
+                  className="rounded-full border border-border bg-canvas/80 px-3 py-1 text-[11px] font-medium text-ink transition hover:border-accent hover:text-white"
                 >
                   {starter}
                 </button>
@@ -1089,37 +1279,41 @@ export default function WatchPage() {
             </p>
           )}
 
+          {/* Structured Notebook Chat Thread */}
           {aiTab === "ask" && (chatTurns.length > 0 || aiLoading) && (
             <div className="space-y-3 border-t border-border pt-3 text-xs">
               {chatTurns.length > 0 && (
-                <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
-                  <span>
-                    {interactionId
-                      ? `Live video memory active${modelUsed ? ` (${modelUsed})` : ""}`
-                      : "Grounded video conversation"}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center rounded-md bg-elevated px-2 py-0.5 font-medium text-ink">
+                      {interactionId
+                        ? `Memory active • Turn ${Math.ceil(chatTurns.length / 2)}`
+                        : `Turn ${Math.ceil(chatTurns.length / 2)}`}
+                    </span>
+                    {modelUsed && <span>Model: {modelUsed}</span>}
+                  </div>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={handleCopyNotebookChat}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-canvas px-2 py-0.5 text-ink hover:border-ink/40"
+                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-ink hover:border-ink/40"
                     >
                       {chatCopied ? (
                         <>
                           <Check className="h-3 w-3 text-emerald-400" />
-                          <span>Copied</span>
+                          <span>Copied Markdown!</span>
                         </>
                       ) : (
                         <>
                           <Copy className="h-3 w-3" />
-                          <span>Copy Chat</span>
+                          <span>Copy Structured Chat</span>
                         </>
                       )}
                     </button>
                     <button
                       type="button"
                       onClick={handleClearNotebookChat}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-canvas px-2 py-0.5 text-muted hover:text-accent"
+                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-muted hover:text-accent"
                     >
                       <Trash2 className="h-3 w-3" />
                       <span>Clear</span>
@@ -1128,31 +1322,180 @@ export default function WatchPage() {
                 </div>
               )}
 
-              <div className="max-h-[420px] space-y-2.5 overflow-y-auto pr-1">
-                {chatTurns.map((turn) => (
-                  <div
-                    key={turn.id}
-                    className={`rounded-xl px-3 py-2.5 leading-relaxed whitespace-pre-wrap break-words ${
-                      turn.role === "user"
-                        ? "ml-6 bg-elevated text-white sm:ml-12"
-                        : "mr-2 border border-border bg-canvas/75 text-ink sm:mr-6"
-                    }`}
-                  >
-                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
-                      {turn.role === "user" ? "You" : "Notebook Copilot"}
-                    </p>
-                    <div>
-                      {turn.role === "assistant"
-                        ? renderCitedText(turn.content, jumpToSeconds)
-                        : turn.content}
+              <div className="max-h-[560px] space-y-3 overflow-y-auto pr-1">
+                {chatTurns.map((turn) => {
+                  if (turn.role === "user") {
+                    return (
+                      <div key={turn.id} className="flex justify-end">
+                        <div className="max-w-[90%] rounded-2xl rounded-br-sm bg-elevated px-3.5 py-2.5 text-xs sm:max-w-[78%] sm:text-sm font-medium text-white">
+                          <p className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                            You asked
+                          </p>
+                          <p className="break-words">{turn.content}</p>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const structured = structureLegacyProseTurn(turn);
+                  const isLatestAssistant = turn.id === latestAssistantTurnId;
+
+                  return (
+                    <div
+                      key={turn.id}
+                      className="rounded-2xl border border-border bg-[#1b1b1b] p-3.5 sm:p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-white">
+                          ✦ Notebook Copilot Answer
+                        </span>
+                        <span
+                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                            turn.fromMetadataFallback || turn.quotaFallback
+                              ? "border-amber-500/30 bg-canvas text-amber-200"
+                              : "border-border bg-canvas text-sky-300"
+                          }`}
+                        >
+                          {structured.sourceLabel ||
+                            (turn.fromMetadataFallback
+                              ? "Description & Top Comments"
+                              : "Video + Audio + Comments")}
+                        </span>
+                      </div>
+
+                      {/* TL;DR Direct Answer Callout */}
+                      <div className="rounded-xl border-l-4 border-accent bg-canvas px-3.5 py-2.5">
+                        <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-accent">
+                          Direct Answer
+                        </p>
+                        <p className="text-xs sm:text-sm font-medium leading-relaxed text-white">
+                          {renderCitedText(structured.directAnswer, jumpToSeconds)}
+                        </p>
+                      </div>
+
+                      {/* Structured Topic Section Cards */}
+                      {structured.sections.length > 0 && (
+                        <div
+                          className={`grid gap-2.5 ${
+                            structured.sections.length > 1 ? "md:grid-cols-2" : ""
+                          }`}
+                        >
+                          {structured.sections.map((sec, sIdx) => (
+                            <div
+                              key={sIdx}
+                              className="rounded-xl border border-border bg-canvas p-3 space-y-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h4 className="text-[11px] font-bold uppercase tracking-wide text-white">
+                                  {sec.title}
+                                </h4>
+                                {sec.time && sec.seconds !== undefined && (
+                                  <button
+                                    type="button"
+                                    onClick={() => jumpToSeconds(sec.seconds!)}
+                                    className="inline-flex items-center gap-1 rounded-md bg-accent/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-accent transition hover:bg-accent/30"
+                                  >
+                                    <span>▶</span>
+                                    <span>{sec.time}</span>
+                                  </button>
+                                )}
+                              </div>
+
+                              <ul className="space-y-1.5 text-xs leading-relaxed text-ink">
+                                {sec.points.map((pt, pIdx) => (
+                                  <li key={pIdx} className="flex items-start gap-2">
+                                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                                    <div className="min-w-0 flex-1 break-words">
+                                      {pt.lead && (
+                                        <span className="font-semibold text-white">{pt.lead}: </span>
+                                      )}
+                                      <span>{renderCitedText(pt.detail, jumpToSeconds)}</span>
+                                      {pt.time && pt.seconds !== undefined && (
+                                        <button
+                                          type="button"
+                                          onClick={() => jumpToSeconds(pt.seconds!)}
+                                          className="ml-1.5 inline-flex items-center gap-0.5 rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent transition hover:bg-accent/30"
+                                        >
+                                          <span>▶</span>
+                                          <span>{pt.time}</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </li>
+                                ))}
+                              </ul>
+
+                              {sec.codeOrQuote && (
+                                <div className="overflow-x-auto rounded-lg border border-sky-500/30 bg-[#0b1220] px-2.5 py-2 font-mono text-[11px] text-sky-200">
+                                  {sec.codeOrQuote}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Cited Moments Strip */}
+                      {structured.citedMoments.length > 0 && (
+                        <div className="space-y-1.5 pt-0.5">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+                            Cited Moments (Click to Seek)
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {structured.citedMoments.map((m, mIdx) => (
+                              <button
+                                key={mIdx}
+                                type="button"
+                                onClick={() => jumpToSeconds(m.seconds)}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs transition hover:border-ink/40"
+                              >
+                                <span className="font-mono font-bold text-accent">▶ {m.time}</span>
+                                <span className="text-ink">{m.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Scope / Not Mentioned Banner */}
+                      {structured.notMentioned && (
+                        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                          <span className="font-semibold">Not Covered / Scope Note: </span>
+                          {structured.notMentioned}
+                        </div>
+                      )}
+
+                      {/* Suggested Follow-up Chips on latest assistant turn */}
+                      {isLatestAssistant &&
+                        !aiLoading &&
+                        structured.followUps.length > 0 && (
+                          <div className="space-y-1.5 border-t border-border pt-2.5">
+                            <p className="text-[11px] font-medium text-muted">
+                              Suggested Follow-ups
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {structured.followUps.map((f, fIdx) => (
+                                <button
+                                  key={fIdx}
+                                  type="button"
+                                  disabled={aiLoading}
+                                  onClick={() => runAiAnalyze("ask", f)}
+                                  className="rounded-full border border-border bg-elevated px-3 py-1 text-[11px] font-medium text-ink transition hover:border-accent hover:text-white"
+                                >
+                                  ↳ {f}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
 
                 {aiLoading && (
-                  <div className="flex items-center gap-2 px-1 py-1.5 text-xs text-muted">
+                  <div className="flex items-center gap-2 rounded-xl border border-border bg-canvas/70 px-3.5 py-2.5 text-xs text-muted">
                     <Loader2 className="h-4 w-4 animate-spin text-accent" />
-                    <span>Reading video timeline &amp; sources...</span>
+                    <span>Reading video timeline &amp; structuring sources...</span>
                   </div>
                 )}
                 <div ref={chatEndRef} />
@@ -1163,62 +1506,99 @@ export default function WatchPage() {
           {aiLoading && aiTab !== "ask" && (
             <div className="flex items-center gap-2 text-xs text-muted py-2">
               <Loader2 className="h-4 w-4 animate-spin text-accent" />
-              <span>Gemini is analyzing this video...</span>
+              <span>Gemini is structuring insights for this video...</span>
             </div>
           )}
 
           {!aiLoading && aiTab === "summary" && summaryData && (
-            <div className="space-y-3 border-t border-border pt-3 text-xs">
-              <p className="leading-relaxed text-ink">
-                {renderCitedText(summaryData.summary, jumpToSeconds)}
-              </p>
-              {summaryData.takeaways.length > 0 && (
-                <ul className="list-disc space-y-1 pl-4 text-muted">
-                  {summaryData.takeaways.map((point, idx) => (
-                    <li key={idx}>{renderCitedText(point, jumpToSeconds)}</li>
-                  ))}
-                </ul>
-              )}
-              {summaryData.chapters.length > 0 && (
-                <div className="space-y-1.5">
-                  <p className="font-semibold text-muted">Jump to Chapter:</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {summaryData.chapters.map((ch, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => jumpToSeconds(ch.seconds)}
-                        className="rounded-lg border border-border bg-canvas px-2.5 py-1 text-left transition hover:border-accent hover:text-white"
-                      >
-                        <span className="font-mono font-semibold text-accent">{ch.time}</span>{" "}
-                        <span className="text-ink">{ch.label}</span>
-                      </button>
-                    ))}
+            <div className="space-y-3.5 border-t border-border pt-3 text-xs">
+              <div className="rounded-xl border-l-4 border-accent bg-canvas px-3.5 py-2.5">
+                <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-accent">
+                  Executive Summary
+                </p>
+                <p className="text-xs sm:text-sm leading-relaxed text-white">
+                  {renderCitedText(summaryData.summary, jumpToSeconds)}
+                </p>
+              </div>
+              <div className="grid gap-3 md:grid-cols-2">
+                {summaryData.takeaways.length > 0 && (
+                  <div className="rounded-xl border border-border bg-canvas p-3 space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-white">
+                      Key Takeaways
+                    </p>
+                    <ul className="space-y-1.5 text-ink">
+                      {summaryData.takeaways.map((point, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                          <span>{renderCitedText(point, jumpToSeconds)}</span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
-                </div>
-              )}
+                )}
+                {summaryData.chapters.length > 0 && (
+                  <div className="rounded-xl border border-border bg-canvas p-3 space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-white">
+                      Clickable Chapters
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {summaryData.chapters.map((ch, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => jumpToSeconds(ch.seconds)}
+                          className="rounded-lg border border-border bg-[#161616] px-2.5 py-1 text-left transition hover:border-accent hover:text-white"
+                        >
+                          <span className="font-mono font-semibold text-accent">▶ {ch.time}</span>{" "}
+                          <span className="text-ink">{ch.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
           {!aiLoading && aiTab === "verdict" && verdictData && (
-            <div className="space-y-2 border-t border-border pt-3 text-xs">
-              <span className="inline-block rounded-full bg-elevated px-3 py-1 font-semibold text-white">
+            <div className="space-y-3 border-t border-border pt-3 text-xs">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-bold ${
+                  verdictData.rating === "Worth Watching"
+                    ? "bg-emerald-500/15 text-emerald-300"
+                    : verdictData.rating === "Mixed / Skimmable"
+                      ? "bg-amber-500/15 text-amber-200"
+                      : "bg-rose-500/15 text-rose-300"
+                }`}
+              >
                 Verdict: {verdictData.rating}
               </span>
-              <ul className="space-y-1.5 text-ink">
-                <li>
-                  <strong className="text-muted">Title Honesty:</strong>{" "}
-                  {renderCitedText(verdictData.deliversOnTitle, jumpToSeconds)}
-                </li>
-                <li>
-                  <strong className="text-muted">Pacing &amp; Fluff:</strong>{" "}
-                  {renderCitedText(verdictData.pacingNote, jumpToSeconds)}
-                </li>
-                <li>
-                  <strong className="text-muted">Best For:</strong>{" "}
-                  {renderCitedText(verdictData.bestFor, jumpToSeconds)}
-                </li>
-              </ul>
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                <div className="rounded-xl border border-border bg-canvas p-3 space-y-1">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                    Title Honesty
+                  </p>
+                  <p className="leading-relaxed text-ink">
+                    {renderCitedText(verdictData.deliversOnTitle, jumpToSeconds)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-border bg-canvas p-3 space-y-1">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                    Pacing &amp; Fluff
+                  </p>
+                  <p className="leading-relaxed text-ink">
+                    {renderCitedText(verdictData.pacingNote, jumpToSeconds)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-border bg-canvas p-3 space-y-1">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                    Best For
+                  </p>
+                  <p className="leading-relaxed text-ink">
+                    {renderCitedText(verdictData.bestFor, jumpToSeconds)}
+                  </p>
+                </div>
+              </div>
             </div>
           )}
 
@@ -1255,9 +1635,11 @@ export default function WatchPage() {
                 </div>
               </div>
 
-              <p className="leading-relaxed text-ink">
-                {renderCitedText(notesData.overview, jumpToSeconds)}
-              </p>
+              <div className="rounded-xl border-l-4 border-accent bg-canvas px-3.5 py-2.5">
+                <p className="leading-relaxed text-ink">
+                  {renderCitedText(notesData.overview, jumpToSeconds)}
+                </p>
+              </div>
 
               {notesData.keyConcepts.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
@@ -1277,7 +1659,7 @@ export default function WatchPage() {
                   {notesData.sections.map((sec, idx) => (
                     <div
                       key={idx}
-                      className="rounded-lg border border-border bg-canvas/60 p-2.5 space-y-1.5"
+                      className="rounded-xl border border-border bg-canvas p-3 space-y-1.5"
                     >
                       <div className="flex items-center gap-2">
                         <button
@@ -1285,7 +1667,7 @@ export default function WatchPage() {
                           onClick={() => jumpToSeconds(sec.seconds)}
                           className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent hover:bg-accent/25"
                         >
-                          {sec.time}
+                          ▶ {sec.time}
                         </button>
                         <span className="font-semibold text-white">{sec.heading}</span>
                       </div>
@@ -1302,8 +1684,8 @@ export default function WatchPage() {
               )}
 
               {notesData.takeaways.length > 0 && (
-                <div className="space-y-1">
-                  <p className="font-semibold text-muted">Key Takeaways:</p>
+                <div className="rounded-xl border border-border bg-canvas p-3 space-y-1.5">
+                  <p className="font-semibold text-white">Key Takeaways:</p>
                   <ul className="list-disc space-y-1 pl-4 text-ink">
                     {notesData.takeaways.map((t, idx) => (
                       <li key={idx}>{renderCitedText(t, jumpToSeconds)}</li>
@@ -1342,7 +1724,7 @@ export default function WatchPage() {
                   return (
                     <div
                       key={qIdx}
-                      className="rounded-lg border border-border bg-canvas/60 p-3 space-y-2"
+                      className="rounded-xl border border-border bg-canvas p-3 space-y-2"
                     >
                       <p className="font-semibold text-white">
                         {qIdx + 1}. {q.question}
@@ -1394,7 +1776,7 @@ export default function WatchPage() {
                               onClick={() => jumpToSeconds(q.seconds!)}
                               className="shrink-0 rounded bg-accent/15 px-2 py-0.5 font-mono font-semibold text-accent hover:bg-accent/25"
                             >
-                              Review {q.time}
+                              Review ▶ {q.time}
                             </button>
                           )}
                         </div>
