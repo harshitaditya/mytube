@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -22,6 +22,7 @@ import {
   ListMusic,
   ListPlus,
   Loader2,
+  MessageSquare,
   Moon,
   Plus,
   RotateCcw,
@@ -43,6 +44,7 @@ import { recordWatchHistory } from "@/lib/storage";
 import { filterVideos, isRegionBlocked } from "@/lib/unslop";
 import type {
   AiChapter,
+  AiChatTurn,
   AiQuizData,
   AiStudyNotes,
   AiVerdict,
@@ -67,8 +69,17 @@ interface AnalyzeResponse {
   answer?: string;
   notes?: AiStudyNotes;
   quiz?: AiQuizData;
+  interactionId?: string;
+  modelUsed?: string;
   fromMetadataFallback?: boolean;
   quotaFallback?: boolean;
+}
+
+interface StoredNotebookThread {
+  ts: number;
+  interactionId?: string;
+  modelUsed?: string;
+  turns: AiChatTurn[];
 }
 
 interface WakeLockSentinelLike {
@@ -79,11 +90,62 @@ interface WakeLockSentinelLike {
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 const SLEEP_MINUTES = [0, 15, 30, 45, 60] as const;
 const AI_LOCAL_CACHE_KEY = "mytube_ai_cache_v1";
+const NOTEBOOK_CHAT_STORAGE_KEY = "mytube_notebook_chat_v1";
+
+const STARTER_PROMPTS = [
+  "Summarize every key topic with timestamps",
+  "List all tools, links, steps & code shown",
+  "Explain the core concept simply",
+  "Any important notes in description or comments?"
+] as const;
 
 function formatCountdown(totalSec: number): string {
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function parseTimestampTokenToSeconds(token: string): number | null {
+  const cleaned = token.replace(/^\[|\]$/g, "").trim();
+  const parts = cleaned.split(":").map((p) => Number(p));
+  if (parts.some((n) => !Number.isInteger(n) || n < 0)) return null;
+  if (parts.length === 2) {
+    const [m, s] = parts;
+    if (s > 59 || m > 599) return null;
+    return m * 60 + s;
+  }
+  if (parts.length === 3) {
+    const [h, m, s] = parts;
+    if (h > 24 || m > 59 || s > 59) return null;
+    return h * 3600 + m * 60 + s;
+  }
+  return null;
+}
+
+function renderCitedText(
+  text: string,
+  onJump: (seconds: number) => void
+): React.ReactNode {
+  const splitRegex = /(\[?(?:\d{1,2}:)?\d{1,2}:\d{2}\]?)/g;
+  const parts = text.split(splitRegex);
+  return parts.map((part, idx) => {
+    const seconds = parseTimestampTokenToSeconds(part);
+    if (seconds !== null) {
+      const displayTime = part.replace(/^\[|\]$/g, "");
+      return (
+        <button
+          key={idx}
+          type="button"
+          onClick={() => onJump(seconds)}
+          title={`Jump to ${displayTime}`}
+          className="mx-0.5 inline-flex items-center rounded bg-accent/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent transition hover:bg-accent/35"
+        >
+          {displayTime}
+        </button>
+      );
+    }
+    return <Fragment key={idx}>{part}</Fragment>;
+  });
 }
 
 function readClientAiCache(key: string): AnalyzeResponse | null {
@@ -117,6 +179,44 @@ function writeClientAiCache(key: string, data: AnalyzeResponse): void {
     }
     map[key] = { ts: Date.now(), data };
     window.localStorage.setItem(AI_LOCAL_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function readNotebookThread(key: string): StoredNotebookThread | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(NOTEBOOK_CHAT_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, StoredNotebookThread>;
+    const thread = map[key];
+    if (!thread) return null;
+    if (Date.now() - thread.ts > 7 * 24 * 60 * 60 * 1000) return null;
+    return thread;
+  } catch {
+    return null;
+  }
+}
+
+function writeNotebookThread(key: string, thread: StoredNotebookThread | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(NOTEBOOK_CHAT_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, StoredNotebookThread>) : {};
+    if (!thread || thread.turns.length === 0) {
+      delete map[key];
+    } else {
+      const keys = Object.keys(map);
+      if (keys.length >= 25) {
+        keys.sort((a, b) => map[a].ts - map[b].ts);
+        for (const old of keys.slice(0, keys.length - 24)) {
+          delete map[old];
+        }
+      }
+      map[key] = thread;
+    }
+    window.localStorage.setItem(NOTEBOOK_CHAT_STORAGE_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage quota errors
   }
@@ -193,7 +293,7 @@ export default function WatchPage() {
 
   // Copilot state
   const [aiLang, setAiLang] = useState<"english" | "hinglish" | "hindi">("english");
-  const [aiTab, setAiTab] = useState<CopilotTab>("summary");
+  const [aiTab, setAiTab] = useState<CopilotTab>("ask");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
@@ -210,8 +310,13 @@ export default function WatchPage() {
   const [quizData, setQuizData] = useState<AiQuizData | null>(null);
   const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
 
+  // Notebook Chat state
   const [questionInput, setQuestionInput] = useState("");
-  const [qaAnswer, setQaAnswer] = useState<string | null>(null);
+  const [chatTurns, setChatTurns] = useState<AiChatTurn[]>([]);
+  const [interactionId, setInteractionId] = useState<string | undefined>(undefined);
+  const [modelUsed, setModelUsed] = useState<string | undefined>(undefined);
+  const [chatCopied, setChatCopied] = useState(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const jumpToSeconds = (seconds: number) => {
     setSeekRequest({ seconds, nonce: Date.now() });
@@ -285,6 +390,27 @@ export default function WatchPage() {
     return () => clearInterval(timer);
   }, [sleepSecondsLeft]);
 
+  // Restore saved Notebook Chat thread for this video + language
+  useEffect(() => {
+    if (!id) return;
+    const saved = readNotebookThread(`${id}:${aiLang}`);
+    if (saved) {
+      setChatTurns(saved.turns);
+      setInteractionId(saved.interactionId);
+      setModelUsed(saved.modelUsed);
+    } else {
+      setChatTurns([]);
+      setInteractionId(undefined);
+      setModelUsed(undefined);
+    }
+  }, [id, aiLang]);
+
+  useEffect(() => {
+    if (aiTab === "ask" && chatTurns.length > 0) {
+      chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [chatTurns, aiTab]);
+
   const loadVideo = useCallback(async () => {
     if (!id) return;
     setLoading(true);
@@ -295,7 +421,6 @@ export default function WatchPage() {
     setNotesData(null);
     setQuizData(null);
     setQuizAnswers({});
-    setQaAnswer(null);
     setAiError(null);
     setAiNotice(null);
     setSleepNotice(false);
@@ -335,10 +460,10 @@ export default function WatchPage() {
   const applyAiResult = (mode: CopilotTab, res: AnalyzeResponse) => {
     if (res.quotaFallback) {
       setAiNotice(
-        "Free Tier AI daily quota is cooling down — generated instant results from official YouTube chapters & metadata."
+        "Free Tier AI daily quota is cooling down — generated instant results from official YouTube chapters, description & comments."
       );
     } else if (res.fromMetadataFallback) {
-      setAiNotice("Generated from official video metadata & description.");
+      setAiNotice("Grounded using official video description & comments.");
     } else {
       setAiNotice(null);
     }
@@ -356,8 +481,6 @@ export default function WatchPage() {
     } else if (mode === "quiz" && res.quiz) {
       setQuizData(res.quiz);
       setQuizAnswers({});
-    } else if (mode === "ask" && res.answer) {
-      setQaAnswer(res.answer);
     }
   };
 
@@ -366,13 +489,75 @@ export default function WatchPage() {
     setAiTab(mode);
     setAiError(null);
 
-    const cacheKey = mode !== "ask" ? `${mode}:${id}:${aiLang}` : "";
-    if (cacheKey) {
-      const cached = readClientAiCache(cacheKey);
-      if (cached) {
-        applyAiResult(mode, cached);
-        return;
+    if (mode === "ask") {
+      const q = customQuestion?.trim();
+      if (!q) return;
+
+      const userTurn: AiChatTurn = {
+        id: `u_${Date.now()}`,
+        role: "user",
+        content: q,
+        createdAt: new Date().toISOString()
+      };
+      const priorTurns = chatTurns.slice(-8);
+      const nextTurnsWithUser = [...chatTurns, userTurn];
+      setChatTurns(nextTurnsWithUser);
+      setQuestionInput("");
+      setAiLoading(true);
+      setAiNotice(null);
+
+      try {
+        const res = await apiFetch<AnalyzeResponse>("/api/ai/analyze", {
+          method: "POST",
+          body: JSON.stringify({
+            videoId: id,
+            mode: "ask",
+            language: aiLang,
+            question: q,
+            previousInteractionId: interactionId,
+            modelUsed,
+            history: priorTurns.map((t) => ({ role: t.role, content: t.content }))
+          })
+        });
+
+        const assistantTurn: AiChatTurn = {
+          id: `a_${Date.now()}`,
+          role: "assistant",
+          content: res.answer || "No answer returned.",
+          createdAt: new Date().toISOString(),
+          fromMetadataFallback: res.fromMetadataFallback,
+          quotaFallback: res.quotaFallback
+        };
+
+        const finalTurns = [...nextTurnsWithUser, assistantTurn];
+        const nextInteractionId = res.quotaFallback ? interactionId : res.interactionId || interactionId;
+        const nextModelUsed = res.quotaFallback ? modelUsed : res.modelUsed || modelUsed;
+
+        setChatTurns(finalTurns);
+        setInteractionId(nextInteractionId);
+        setModelUsed(nextModelUsed);
+
+        writeNotebookThread(`${id}:${aiLang}`, {
+          ts: Date.now(),
+          interactionId: nextInteractionId,
+          modelUsed: nextModelUsed,
+          turns: finalTurns.slice(-24)
+        });
+        applyAiResult("ask", res);
+      } catch (err) {
+        setChatTurns(chatTurns);
+        setAiError(err instanceof ClientApiError ? err.message : "AI analysis failed.");
+      } finally {
+        setAiLoading(false);
       }
+      return;
+    }
+
+    const cacheKey = `${mode}:${id}:${aiLang}`;
+    const cached = readClientAiCache(cacheKey);
+    if (cached) {
+      applyAiResult(mode, cached);
+      return;
     }
 
     setAiLoading(true);
@@ -384,17 +569,45 @@ export default function WatchPage() {
         body: JSON.stringify({
           videoId: id,
           mode,
-          language: aiLang,
-          question: customQuestion
+          language: aiLang
         })
       });
 
-      if (cacheKey) writeClientAiCache(cacheKey, res);
+      writeClientAiCache(cacheKey, res);
       applyAiResult(mode, res);
     } catch (err) {
       setAiError(err instanceof ClientApiError ? err.message : "AI analysis failed.");
     } finally {
       setAiLoading(false);
+    }
+  };
+
+  const handleClearNotebookChat = () => {
+    if (!id) return;
+    setChatTurns([]);
+    setInteractionId(undefined);
+    setModelUsed(undefined);
+    setAiError(null);
+    setAiNotice(null);
+    writeNotebookThread(`${id}:${aiLang}`, null);
+  };
+
+  const handleCopyNotebookChat = async () => {
+    if (chatTurns.length === 0 || !data) return;
+    const text = [
+      `# MyTube Notebook Chat — ${data.video.title}`,
+      `https://www.youtube.com/watch?v=${data.video.id}`,
+      "",
+      ...chatTurns.map((t) =>
+        t.role === "user" ? `**You:** ${t.content}` : `**Copilot:** ${t.content}\n`
+      )
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setChatCopied(true);
+      setTimeout(() => setChatCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failure
     }
   };
 
@@ -717,12 +930,17 @@ export default function WatchPage() {
           </div>
         </div>
 
-        {/* Gemini AI Video Copilot (Summary, Verdict, Study Notes, Quiz Me, Ask) */}
+        {/* NotebookLM-Style Video Copilot (Notebook Chat + Summary + Verdict + Study Notes + Quiz Me) */}
         <section className="rounded-xl border border-border bg-surface p-3.5 sm:p-4 space-y-3">
           <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-accent" />
-              <h2 className="text-sm font-semibold text-white">AI Video Copilot</h2>
+              <div>
+                <h2 className="text-sm font-semibold text-white">AI Video Notebook Copilot</h2>
+                <p className="text-[11px] text-muted">
+                  Grounded in video, description &amp; top comments • remembers follow-ups
+                </p>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -738,6 +956,19 @@ export default function WatchPage() {
                 <option value="hinglish">Hinglish</option>
                 <option value="hindi">Hindi</option>
               </select>
+
+              <button
+                type="button"
+                onClick={() => setAiTab("ask")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 font-medium transition active:scale-95 ${
+                  aiTab === "ask"
+                    ? "bg-ink text-canvas"
+                    : "bg-elevated text-ink hover:bg-[#383838]"
+                }`}
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span>Notebook Chat{chatTurns.length > 0 ? ` (${Math.ceil(chatTurns.length / 2)})` : ""}</span>
+              </button>
 
               <button
                 type="button"
@@ -808,7 +1039,11 @@ export default function WatchPage() {
               type="text"
               value={questionInput}
               onChange={(e) => setQuestionInput(e.target.value)}
-              placeholder="Ask AI about this video..."
+              placeholder={
+                chatTurns.length > 0
+                  ? "Ask a follow-up question about this video..."
+                  : "Ask anything about this video (steps, code, quotes, timestamps)..."
+              }
               className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-canvas px-3 text-xs text-ink placeholder:text-muted focus:border-ink/40 focus:outline-none"
             />
             <button
@@ -825,10 +1060,20 @@ export default function WatchPage() {
             </button>
           </form>
 
-          {aiLoading && (
-            <div className="flex items-center gap-2 text-xs text-muted py-2">
-              <Loader2 className="h-4 w-4 animate-spin text-accent" />
-              <span>Gemini is analyzing this video...</span>
+          {/* Starter prompt chips when on Notebook Chat with no turns yet */}
+          {aiTab === "ask" && chatTurns.length === 0 && !aiLoading && (
+            <div className="flex flex-wrap gap-1.5">
+              {STARTER_PROMPTS.map((starter) => (
+                <button
+                  key={starter}
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() => runAiAnalyze("ask", starter)}
+                  className="rounded-full border border-border bg-canvas/80 px-2.5 py-1 text-[11px] text-ink transition hover:border-accent hover:text-white"
+                >
+                  {starter}
+                </button>
+              ))}
             </div>
           )}
 
@@ -844,13 +1089,93 @@ export default function WatchPage() {
             </p>
           )}
 
+          {aiTab === "ask" && (chatTurns.length > 0 || aiLoading) && (
+            <div className="space-y-3 border-t border-border pt-3 text-xs">
+              {chatTurns.length > 0 && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+                  <span>
+                    {interactionId
+                      ? `Live video memory active${modelUsed ? ` (${modelUsed})` : ""}`
+                      : "Grounded video conversation"}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopyNotebookChat}
+                      className="inline-flex items-center gap-1 rounded border border-border bg-canvas px-2 py-0.5 text-ink hover:border-ink/40"
+                    >
+                      {chatCopied ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Copy Chat</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearNotebookChat}
+                      className="inline-flex items-center gap-1 rounded border border-border bg-canvas px-2 py-0.5 text-muted hover:text-accent"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>Clear</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="max-h-[420px] space-y-2.5 overflow-y-auto pr-1">
+                {chatTurns.map((turn) => (
+                  <div
+                    key={turn.id}
+                    className={`rounded-xl px-3 py-2.5 leading-relaxed whitespace-pre-wrap break-words ${
+                      turn.role === "user"
+                        ? "ml-6 bg-elevated text-white sm:ml-12"
+                        : "mr-2 border border-border bg-canvas/75 text-ink sm:mr-6"
+                    }`}
+                  >
+                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                      {turn.role === "user" ? "You" : "Notebook Copilot"}
+                    </p>
+                    <div>
+                      {turn.role === "assistant"
+                        ? renderCitedText(turn.content, jumpToSeconds)
+                        : turn.content}
+                    </div>
+                  </div>
+                ))}
+
+                {aiLoading && (
+                  <div className="flex items-center gap-2 px-1 py-1.5 text-xs text-muted">
+                    <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                    <span>Reading video timeline &amp; sources...</span>
+                  </div>
+                )}
+                <div ref={chatEndRef} />
+              </div>
+            </div>
+          )}
+
+          {aiLoading && aiTab !== "ask" && (
+            <div className="flex items-center gap-2 text-xs text-muted py-2">
+              <Loader2 className="h-4 w-4 animate-spin text-accent" />
+              <span>Gemini is analyzing this video...</span>
+            </div>
+          )}
+
           {!aiLoading && aiTab === "summary" && summaryData && (
             <div className="space-y-3 border-t border-border pt-3 text-xs">
-              <p className="leading-relaxed text-ink">{summaryData.summary}</p>
+              <p className="leading-relaxed text-ink">
+                {renderCitedText(summaryData.summary, jumpToSeconds)}
+              </p>
               {summaryData.takeaways.length > 0 && (
                 <ul className="list-disc space-y-1 pl-4 text-muted">
                   {summaryData.takeaways.map((point, idx) => (
-                    <li key={idx}>{point}</li>
+                    <li key={idx}>{renderCitedText(point, jumpToSeconds)}</li>
                   ))}
                 </ul>
               )}
@@ -883,14 +1208,15 @@ export default function WatchPage() {
               <ul className="space-y-1.5 text-ink">
                 <li>
                   <strong className="text-muted">Title Honesty:</strong>{" "}
-                  {verdictData.deliversOnTitle}
+                  {renderCitedText(verdictData.deliversOnTitle, jumpToSeconds)}
                 </li>
                 <li>
                   <strong className="text-muted">Pacing &amp; Fluff:</strong>{" "}
-                  {verdictData.pacingNote}
+                  {renderCitedText(verdictData.pacingNote, jumpToSeconds)}
                 </li>
                 <li>
-                  <strong className="text-muted">Best For:</strong> {verdictData.bestFor}
+                  <strong className="text-muted">Best For:</strong>{" "}
+                  {renderCitedText(verdictData.bestFor, jumpToSeconds)}
                 </li>
               </ul>
             </div>
@@ -929,7 +1255,9 @@ export default function WatchPage() {
                 </div>
               </div>
 
-              <p className="leading-relaxed text-ink">{notesData.overview}</p>
+              <p className="leading-relaxed text-ink">
+                {renderCitedText(notesData.overview, jumpToSeconds)}
+              </p>
 
               {notesData.keyConcepts.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
@@ -964,7 +1292,7 @@ export default function WatchPage() {
                       {sec.bullets.length > 0 && (
                         <ul className="list-disc space-y-1 pl-4 text-muted">
                           {sec.bullets.map((b, bIdx) => (
-                            <li key={bIdx}>{b}</li>
+                            <li key={bIdx}>{renderCitedText(b, jumpToSeconds)}</li>
                           ))}
                         </ul>
                       )}
@@ -978,7 +1306,7 @@ export default function WatchPage() {
                   <p className="font-semibold text-muted">Key Takeaways:</p>
                   <ul className="list-disc space-y-1 pl-4 text-ink">
                     {notesData.takeaways.map((t, idx) => (
-                      <li key={idx}>{t}</li>
+                      <li key={idx}>{renderCitedText(t, jumpToSeconds)}</li>
                     ))}
                   </ul>
                 </div>
@@ -1059,7 +1387,7 @@ export default function WatchPage() {
 
                       {hasAnswered && (
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-muted">
-                          <span>{q.explanation}</span>
+                          <span>{renderCitedText(q.explanation, jumpToSeconds)}</span>
                           {q.time && q.seconds !== undefined && (
                             <button
                               type="button"
@@ -1075,12 +1403,6 @@ export default function WatchPage() {
                   );
                 })}
               </div>
-            </div>
-          )}
-
-          {!aiLoading && aiTab === "ask" && qaAnswer && (
-            <div className="border-t border-border pt-3 text-xs leading-relaxed text-ink whitespace-pre-wrap break-words">
-              {qaAnswer}
             </div>
           )}
         </section>
