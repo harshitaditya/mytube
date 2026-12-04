@@ -18,6 +18,7 @@ import {
   ExternalLink,
   EyeOff,
   Gauge,
+  GitBranch,
   HelpCircle,
   ListMusic,
   ListPlus,
@@ -36,6 +37,7 @@ import {
   XCircle
 } from "lucide-react";
 import { ApiErrorBanner } from "@/components/ApiErrorBanner";
+import { MermaidDiagram } from "@/components/MermaidDiagram";
 import { YouTubePlayer } from "@/components/YouTubePlayer";
 import { useLibraryState } from "@/hooks/useLibraryState";
 import { apiFetch, ClientApiError } from "@/lib/client-api";
@@ -98,8 +100,8 @@ const NOTEBOOK_CHAT_STORAGE_KEY = "mytube_notebook_chat_v1";
 
 const STARTER_PROMPTS = [
   "Summarize every key topic with timestamps",
+  "Create a visual flow diagram of key steps",
   "List all tools, links, steps & code shown",
-  "Explain the core concept simply",
   "Any important notes in description or comments?"
 ] as const;
 
@@ -172,10 +174,6 @@ function renderCitedText(
   });
 }
 
-/**
- * Fallback parser so plain-text assistant turns saved before the structured upgrade
- * still render cleanly in cards instead of raw markdown bullets.
- */
 function structureLegacyProseTurn(turn: AiChatTurn): AiStructuredAnswer {
   if (turn.structured) return turn.structured;
 
@@ -374,6 +372,12 @@ function formatTurnMarkdown(turn: AiChatTurn): string {
   const sa = turn.structured;
   if (!sa) return `**Notebook Copilot:** ${turn.content}`;
   const lines: string[] = [`**Notebook Copilot — Direct Answer:** ${sa.directAnswer}`];
+  if (sa.diagram) {
+    lines.push(`\n#### Diagram: ${sa.diagram.title}`);
+    lines.push("```mermaid");
+    lines.push(sa.diagram.mermaid);
+    lines.push("```");
+  }
   for (const sec of sa.sections) {
     lines.push(`\n#### ${sec.title}${sec.time ? ` [${sec.time}]` : ""}`);
     for (const pt of sec.points) {
@@ -466,7 +470,6 @@ export default function WatchPage() {
     setSeekRequest({ seconds, nonce: Date.now() });
   };
 
-  // Screen Wake Lock detection & lifecycle
   useEffect(() => {
     if (typeof navigator === "undefined") return;
     setSupportsWakeLock("wakeLock" in navigator);
@@ -518,7 +521,6 @@ export default function WatchPage() {
     };
   }, [wakeLockActive]);
 
-  // Sleep Timer countdown
   useEffect(() => {
     if (sleepSecondsLeft <= 0) return;
     const timer = setInterval(() => {
@@ -534,7 +536,6 @@ export default function WatchPage() {
     return () => clearInterval(timer);
   }, [sleepSecondsLeft]);
 
-  // Restore saved Notebook Chat thread for this video + language
   useEffect(() => {
     if (!id) return;
     const saved = readNotebookThread(`${id}:${aiLang}`);
@@ -1124,7 +1125,7 @@ export default function WatchPage() {
                   </span>
                 </div>
                 <p className="mt-0.5 text-[11px] text-muted">
-                  Structured answers with TL;DR, topic cards, key quotes &amp; clickable timeline evidence
+                  Structured answers, flow diagrams, key quotes &amp; clickable timeline evidence
                 </p>
               </div>
             </div>
@@ -1157,6 +1158,21 @@ export default function WatchPage() {
                   <span>
                     Notebook Chat{chatTurns.length > 0 ? ` (${Math.ceil(chatTurns.length / 2)})` : ""}
                   </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={aiLoading}
+                  onClick={() =>
+                    runAiAnalyze(
+                      "ask",
+                      "Create a clear visual flow diagram showing the main workflow, steps, and key timestamps in this video."
+                    )
+                  }
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-3 font-medium text-ink transition active:scale-95 hover:bg-[#383838] disabled:opacity-50"
+                >
+                  <GitBranch className="h-3.5 w-3.5 text-accent" />
+                  <span>Flow Diagram</span>
                 </button>
 
                 <button
@@ -1231,8 +1247,8 @@ export default function WatchPage() {
               onChange={(e) => setQuestionInput(e.target.value)}
               placeholder={
                 chatTurns.length > 0
-                  ? "Ask a follow-up question about this video..."
-                  : "Ask anything about this video (steps, tools, code, quotes, timestamps)..."
+                  ? "Ask a follow-up question or say 'create flow diagram'..."
+                  : "Ask anything or say 'create flow diagram' (steps, tools, code, timestamps)..."
               }
               className="h-10 min-w-0 flex-1 rounded-xl border border-border bg-canvas px-3.5 text-xs sm:text-sm text-ink placeholder:text-muted focus:border-ink/40 focus:outline-none"
             />
@@ -1322,7 +1338,7 @@ export default function WatchPage() {
                 </div>
               )}
 
-              <div className="max-h-[560px] space-y-3 overflow-y-auto pr-1">
+              <div className="max-h-[680px] space-y-3 overflow-y-auto pr-1">
                 {chatTurns.map((turn) => {
                   if (turn.role === "user") {
                     return (
@@ -1372,6 +1388,14 @@ export default function WatchPage() {
                           {renderCitedText(structured.directAnswer, jumpToSeconds)}
                         </p>
                       </div>
+
+                      {/* Rendered Visual Diagram when generated */}
+                      {structured.diagram && (
+                        <MermaidDiagram
+                          diagram={structured.diagram}
+                          onJump={jumpToSeconds}
+                        />
+                      )}
 
                       {/* Structured Topic Section Cards */}
                       {structured.sections.length > 0 && (

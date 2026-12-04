@@ -9,6 +9,9 @@ import {
 import type {
   AiChapter,
   AiCitedMoment,
+  AiDiagramData,
+  AiDiagramEdge,
+  AiDiagramNode,
   AiNoteSection,
   AiQuizData,
   AiQuizQuestion,
@@ -246,6 +249,291 @@ function stripMarkdownNoise(text: string): string {
     .trim();
 }
 
+function isDiagramRequest(question?: string): boolean {
+  if (!question) return false;
+  return /\b(diagra*m|diiagram|flow\s*charts?|flow\s*diagra*ms?|flowcharts?|workflows?|architectures?|sequence\s*diagrams?|state\s*diagrams?|state\s*machines?|mind\s*maps?|mindmaps?|er\s*diagrams?|erds?|pipelines?|visuali[sz]e|process\s*flow|roadmap|data\s*flow|block\s*diagram)\b/i.test(
+    question
+  );
+}
+
+function cleanNodeId(raw: unknown, fallbackIdx: number): string {
+  const s = typeof raw === "string" ? raw.replace(/[^A-Za-z0-9_]/g, "") : "";
+  if (!s) return `N${fallbackIdx}`;
+  return /^[0-9]/.test(s) ? `N_${s}` : s.slice(0, 24);
+}
+
+function escapeMermaidLabel(label: string): string {
+  return sanitizeUnicode(
+    label
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/"/g, "'")
+      .replace(/\s+/g, " ")
+      .trim(),
+    72
+  );
+}
+
+function sanitizeMermaidSyntax(raw: string): string {
+  let code = sanitizeUnicode(
+    raw
+      .replace(/^```(?:mermaid)?\s*/i, "")
+      .replace(/\s*```$/i, "")
+      .replace(/\r\n/g, "\n")
+      .trim(),
+    4000
+  );
+  if (!code.includes("\n") && code.includes("\\n")) {
+    code = code.replace(/\\n/g, "\n");
+  }
+  code = code.replace(/<br\s*\/?>/gi, " ").replace(/<\/?[a-z][^>]*>/gi, " ");
+
+  const firstLine = code.split("\n")[0]?.trim() ?? "";
+  const validStarts = /^(?:flowchart\s+(?:TD|TB|BT|RL|LR)|graph\s+(?:TD|TB|BT|RL|LR)|sequenceDiagram|stateDiagram(?:-v2)?|mindmap|timeline|erDiagram|classDiagram)\b/i;
+  if (!validStarts.test(firstLine)) {
+    code = `flowchart TD\n${code}`;
+  }
+
+  const lines = code.split("\n");
+  const isFlow = /^(?:flowchart|graph)\b/i.test(lines[0]?.trim() ?? "");
+  if (!isFlow) {
+    return lines.join("\n").trim();
+  }
+
+  const fixedLines = lines.map((line, idx) => {
+    if (idx === 0 || /^\s*%%/.test(line)) return line;
+    const trimmed = line.trim();
+    if (!trimmed) return "";
+
+    // Mask existing double-quoted strings so already-quoted labels aren't double-wrapped
+    const quotes: string[] = [];
+    let work = line.replace(/"([^"\n]*)"/g, (_, inner: string) => {
+      const token = `__MQ_${quotes.length}__`;
+      quotes.push(`"${inner.replace(/<br\s*\/?>/gi, " ").trim()}"`);
+      return token;
+    });
+
+    // Quote bare arrow labels: -->|Text| -> -->|"Text"|
+    work = work.replace(
+      /(-->|-\.->|==>|--[->]|---|-\.-)\s*\|([^|\n]+)\|/g,
+      (_, arrow: string, lbl: string) => {
+        if (lbl.includes("__MQ_")) return `${arrow}|${lbl}|`;
+        return `${arrow}|"${escapeMermaidLabel(lbl)}"|`;
+      }
+    );
+
+    // Quote bare single-bracket nodes: ID[Label], ID{Label}, ID(Label)
+    work = work.replace(
+      /\b([A-Za-z][A-Za-z0-9_]*)\[(?![\[(])([^\]\n]+)\](?!\])/g,
+      (_, id: string, lbl: string) => {
+        if (lbl.includes("__MQ_")) return `${id}[${lbl}]`;
+        return `${id}["${escapeMermaidLabel(lbl)}"]`;
+      }
+    );
+    work = work.replace(
+      /\b([A-Za-z][A-Za-z0-9_]*)\{(?!\{)([^\}\n]+)\}(?!\})/g,
+      (_, id: string, lbl: string) => {
+        if (lbl.includes("__MQ_")) return `${id}{${lbl}}`;
+        return `${id}{"${escapeMermaidLabel(lbl)}"}`;
+      }
+    );
+    work = work.replace(
+      /\b([A-Za-z][A-Za-z0-9_]*)\((?![\(\[])([^\)\n]+)\)(?!\))/g,
+      (_, id: string, lbl: string) => {
+        if (lbl.includes("__MQ_")) return `${id}(${lbl})`;
+        return `${id}("${escapeMermaidLabel(lbl)}")`;
+      }
+    );
+
+    return work.replace(/__MQ_(\d+)__/g, (_, i: string) => quotes[Number(i)] ?? '""');
+  });
+
+  return fixedLines.filter((l) => l !== "").join("\n").trim();
+}
+
+function buildMermaidFromGraph(
+  nodes: AiDiagramNode[],
+  edges: AiDiagramEdge[],
+  direction: "TD" | "LR" = "TD"
+): string {
+  const lines: string[] = [`flowchart ${direction}`];
+  const declared = new Set<string>();
+
+  for (const n of nodes) {
+    if (declared.has(n.id)) continue;
+    declared.add(n.id);
+    const fullLabel = n.time ? `${n.label} (${n.time})` : n.label;
+    const safe = escapeMermaidLabel(fullLabel);
+    if (n.shape === "decision") {
+      lines.push(`  ${n.id}{"${safe}"}`);
+    } else if (n.shape === "start" || n.shape === "end") {
+      lines.push(`  ${n.id}(["${safe}"])`);
+    } else {
+      lines.push(`  ${n.id}["${safe}"]`);
+    }
+  }
+
+  for (const e of edges) {
+    if (!e.from || !e.to) continue;
+    if (e.label) {
+      lines.push(`  ${e.from} -->|"${escapeMermaidLabel(e.label)}"| ${e.to}`);
+    } else {
+      lines.push(`  ${e.from} --> ${e.to}`);
+    }
+  }
+
+  if (edges.length === 0 && nodes.length > 1) {
+    for (let i = 0; i < nodes.length - 1; i++) {
+      lines.push(`  ${nodes[i].id} --> ${nodes[i + 1].id}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+function extractGraphFromSimpleMermaid(mermaid: string): {
+  nodes: AiDiagramNode[];
+  edges: AiDiagramEdge[];
+} {
+  const nodeMap = new Map<string, AiDiagramNode>();
+  const edges: AiDiagramEdge[] = [];
+
+  for (const line of mermaid.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || /^(?:flowchart|graph|sequenceDiagram|stateDiagram|mindmap|timeline|classDiagram|erDiagram|%%|subgraph|end)/i.test(trimmed)) {
+      continue;
+    }
+    // Extract node labels like N1["Label"] or N1{"Label"}
+    const nodeRegex = /\b([A-Za-z][A-Za-z0-9_]*)\s*(?:\(\["([^"]+)"\]\)|\["([^"]+)"\]|\{"([^"]+)"\}|\("([^"]+)"\)|\[([^\]"]+)\]|\{([^\}"]+)\})/g;
+    let match: RegExpExecArray | null;
+    while ((match = nodeRegex.exec(trimmed)) !== null) {
+      const id = match[1];
+      const rawLbl = match[2] || match[3] || match[4] || match[5] || match[6] || match[7] || id;
+      const shape: AiDiagramNode["shape"] = match[4] || match[7] ? "decision" : "process";
+      if (!nodeMap.has(id) && nodeMap.size < 12) {
+        nodeMap.set(id, { id, label: sanitizeUnicode(rawLbl.trim(), 68), shape });
+      }
+    }
+
+    const edgeMatch = /\b([A-Za-z][A-Za-z0-9_]*)\b[^\n]*?(?:-->|-\.->|==>)\s*(?:\|"([^"|]+)"\|\s*|\|([^|]+)\|\s*)?\b([A-Za-z][A-Za-z0-9_]*)\b/.exec(
+      trimmed
+    );
+    if (edgeMatch) {
+      const from = edgeMatch[1];
+      const lbl = (edgeMatch[2] || edgeMatch[3] || "").trim();
+      const to = edgeMatch[4];
+      if (!nodeMap.has(from) && nodeMap.size < 12) nodeMap.set(from, { id: from, label: from });
+      if (!nodeMap.has(to) && nodeMap.size < 12) nodeMap.set(to, { id: to, label: to });
+      edges.push({ from, to, ...(lbl ? { label: sanitizeUnicode(lbl, 36) } : {}) });
+    }
+  }
+
+  return { nodes: Array.from(nodeMap.values()), edges };
+}
+
+function normalizeDiagramData(
+  rawDiagram: unknown,
+  maxDurationSeconds?: number
+): AiDiagramData | undefined {
+  if (!rawDiagram || typeof rawDiagram !== "object") return undefined;
+  const d = rawDiagram as {
+    title?: unknown;
+    diagramType?: unknown;
+    direction?: unknown;
+    mermaid?: unknown;
+    nodes?: unknown;
+    edges?: unknown;
+  };
+
+  const title = sanitizeUnicode(
+    stripMarkdownNoise(typeof d.title === "string" ? d.title : "Process Flow Diagram"),
+    90
+  );
+  const rawType = typeof d.diagramType === "string" ? d.diagramType.toLowerCase() : "flowchart";
+  const diagramType: AiDiagramData["diagramType"] =
+    rawType === "sequence" ||
+    rawType === "architecture" ||
+    rawType === "timeline" ||
+    rawType === "mindmap"
+      ? rawType
+      : "flowchart";
+  const direction: "TD" | "LR" =
+    typeof d.direction === "string" && d.direction.toUpperCase() === "LR" ? "LR" : "TD";
+
+  const nodes: AiDiagramNode[] = [];
+  const nodeIds = new Set<string>();
+  if (Array.isArray(d.nodes)) {
+    for (let i = 0; i < Math.min(d.nodes.length, 12); i++) {
+      const rawN = d.nodes[i];
+      if (!rawN || typeof rawN !== "object") continue;
+      const nObj = rawN as { id?: unknown; label?: unknown; shape?: unknown; time?: unknown };
+      const label = sanitizeUnicode(
+        stripMarkdownNoise(typeof nObj.label === "string" ? nObj.label : ""),
+        70
+      );
+      if (!label) continue;
+      const id = cleanNodeId(nObj.id, i + 1);
+      if (nodeIds.has(id)) continue;
+      nodeIds.add(id);
+      const shape =
+        nObj.shape === "start" ||
+        nObj.shape === "decision" ||
+        nObj.shape === "end" ||
+        nObj.shape === "process"
+          ? nObj.shape
+          : i === 0
+            ? "start"
+            : "process";
+      const ts = normalizeValidTimestamp(nObj.time, maxDurationSeconds);
+      nodes.push({
+        id,
+        label,
+        shape,
+        ...(ts ? { time: ts.time, seconds: ts.seconds } : {})
+      });
+    }
+  }
+
+  const edges: AiDiagramEdge[] = [];
+  if (Array.isArray(d.edges)) {
+    for (const rawE of d.edges.slice(0, 18)) {
+      if (!rawE || typeof rawE !== "object") continue;
+      const eObj = rawE as { from?: unknown; to?: unknown; label?: unknown };
+      const from = cleanNodeId(eObj.from, 0);
+      const to = cleanNodeId(eObj.to, 0);
+      if (!from || !to || from === to) continue;
+      if (nodeIds.size > 0 && (!nodeIds.has(from) || !nodeIds.has(to))) continue;
+      const label =
+        typeof eObj.label === "string" && eObj.label.trim()
+          ? sanitizeUnicode(stripMarkdownNoise(eObj.label), 36)
+          : undefined;
+      edges.push({ from, to, ...(label ? { label } : {}) });
+    }
+  }
+
+  let mermaid =
+    typeof d.mermaid === "string" && d.mermaid.trim()
+      ? sanitizeMermaidSyntax(d.mermaid)
+      : "";
+
+  if ((!mermaid || mermaid.split("\n").length < 2) && nodes.length >= 2) {
+    mermaid = buildMermaidFromGraph(nodes, edges, direction);
+  }
+  if (!mermaid) return undefined;
+
+  const extracted =
+    nodes.length === 0 ? extractGraphFromSimpleMermaid(mermaid) : { nodes, edges };
+
+  return {
+    title: title || "Flow Diagram",
+    diagramType,
+    direction,
+    mermaid,
+    nodes: extracted.nodes.length > 0 ? extracted.nodes : undefined,
+    edges: extracted.edges.length > 0 ? extracted.edges : undefined
+  };
+}
+
 function parseStructuredFromProse(
   rawText: string,
   fromMetadataFallback: boolean,
@@ -256,7 +544,26 @@ function parseStructuredFromProse(
       .replace(/\(Note:\s*Based on video description[\s\S]*?\)\s*$/i, "")
       .trim()
   );
-  const lines = cleanedRaw
+
+  // Extract inline ```mermaid ... ``` block if model returned prose + fenced diagram
+  let diagram: AiDiagramData | undefined;
+  const mermaidBlockMatch = /```mermaid\s*([\s\S]*?)```/i.exec(cleanedRaw);
+  const textWithoutDiagram = mermaidBlockMatch
+    ? cleanedRaw.replace(mermaidBlockMatch[0], "").trim()
+    : cleanedRaw;
+  if (mermaidBlockMatch?.[1]) {
+    diagram = normalizeDiagramData(
+      {
+        title: "Generated Flow Diagram",
+        diagramType: "flowchart",
+        direction: "TD",
+        mermaid: mermaidBlockMatch[1]
+      },
+      durationSeconds
+    );
+  }
+
+  const lines = textWithoutDiagram
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
@@ -327,8 +634,8 @@ function parseStructuredFromProse(
   }
 
   const directAnswer =
-    sanitizeUnicode(proseParagraphs[0] || bulletPoints[0]?.detail || cleanedRaw, 420) ||
-    "Summary prepared from available video sources.";
+    sanitizeUnicode(proseParagraphs[0] || bulletPoints[0]?.detail || textWithoutDiagram, 420) ||
+    (diagram ? diagram.title : "Summary prepared from available video sources.");
 
   const sections: AiStructuredSection[] = [];
   if (bulletPoints.length > 0) {
@@ -355,6 +662,7 @@ function parseStructuredFromProse(
     sourceLabel: fromMetadataFallback
       ? "Description & Top Comments"
       : "Video + Audio + Top Comments",
+    ...(diagram ? { diagram } : {}),
     sections,
     citedMoments: Array.from(citedMap.values()),
     ...(fromMetadataFallback
@@ -378,13 +686,19 @@ function normalizeStructuredAnswer(params: {
   const parsed = parseJsonObject<{
     directAnswer?: unknown;
     sourceLabel?: unknown;
+    diagram?: unknown;
     sections?: unknown;
     citedMoments?: unknown;
     notMentioned?: unknown;
     followUps?: unknown;
   }>(rawText);
 
-  if (!parsed || (typeof parsed.directAnswer !== "string" && !Array.isArray(parsed.sections))) {
+  if (
+    !parsed ||
+    (typeof parsed.directAnswer !== "string" &&
+      !Array.isArray(parsed.sections) &&
+      !parsed.diagram)
+  ) {
     return parseStructuredFromProse(rawText, fromMetadataFallback, durationSeconds);
   }
 
@@ -393,7 +707,17 @@ function normalizeStructuredAnswer(params: {
     520
   );
 
+  const diagram = normalizeDiagramData(parsed.diagram, durationSeconds);
+
   const citedMap = new Map<string, AiCitedMoment>();
+  if (diagram?.nodes) {
+    for (const n of diagram.nodes) {
+      if (n.time && n.seconds !== undefined && !citedMap.has(n.time) && citedMap.size < 6) {
+        citedMap.set(n.time, { time: n.time, seconds: n.seconds, label: sanitizeUnicode(n.label, 48) });
+      }
+    }
+  }
+
   const sections: AiStructuredSection[] = [];
 
   if (Array.isArray(parsed.sections)) {
@@ -507,21 +831,28 @@ function normalizeStructuredAnswer(params: {
   }
   if (followUps.length === 0) {
     followUps.push(
-      ...(fromMetadataFallback
-        ? ["Summarize top viewer reactions", "What links or topics are in the description?"]
-        : ["Break down the key steps in more detail", "Quiz me on what was just explained"])
+      ...(diagram
+        ? ["Explain each step in this diagram", "Convert this into a left-to-right diagram"]
+        : fromMetadataFallback
+          ? ["Summarize top viewer reactions", "What links or topics are in the description?"]
+          : ["Create a visual flow diagram of key steps", "Break down the key steps in more detail"])
     );
   }
 
-  if (!directAnswer && sections.length === 0) {
+  if (!directAnswer && sections.length === 0 && !diagram) {
     return parseStructuredFromProse(rawText, fromMetadataFallback, durationSeconds);
   }
 
   return {
-    directAnswer: directAnswer || sections[0]?.points[0]?.detail || "Response ready.",
+    directAnswer:
+      directAnswer ||
+      diagram?.title ||
+      sections[0]?.points[0]?.detail ||
+      "Response ready.",
     sourceLabel: fromMetadataFallback
       ? "Description & Top Comments"
       : "Video + Audio + Top Comments",
+    ...(diagram ? { diagram } : {}),
     sections,
     citedMoments: Array.from(explicitMoments.values()),
     ...(notMentioned ? { notMentioned } : {}),
@@ -531,6 +862,11 @@ function normalizeStructuredAnswer(params: {
 
 function formatStructuredAnswerAsText(sa: AiStructuredAnswer): string {
   const lines: string[] = [sa.directAnswer];
+  if (sa.diagram) {
+    lines.push("");
+    lines.push(`[Diagram: ${sa.diagram.title} (${sa.diagram.diagramType})]`);
+    lines.push(sa.diagram.mermaid);
+  }
   for (const sec of sa.sections) {
     lines.push("");
     lines.push(`${sec.title}${sec.time ? ` [${sec.time}]` : ""}:`);
@@ -784,6 +1120,7 @@ function buildDeterministicVideoFallback(params: {
     };
   }
 
+  const wantsDiagram = isDiagramRequest(question);
   const words = (question || "")
     .toLowerCase()
     .split(/\s+/)
@@ -803,6 +1140,40 @@ function buildDeterministicVideoFallback(params: {
 
   const commentList =
     matchedComments.length > 0 ? matchedComments.slice(0, 3) : comments.slice(0, 3);
+
+  let diagram: AiDiagramData | undefined;
+  if (wantsDiagram) {
+    const graphNodes: AiDiagramNode[] =
+      chapters.length >= 2
+        ? chapters.slice(0, 6).map((ch, idx) => ({
+            id: `C${idx + 1}`,
+            label: sanitizeUnicode(ch.label, 52),
+            shape: idx === 0 ? "start" : idx === Math.min(chapters.length, 6) - 1 ? "end" : "process",
+            time: ch.time,
+            seconds: ch.seconds
+          }))
+        : [
+            { id: "N1", label: sanitizeUnicode(video.title, 48), shape: "start" },
+            ...(bodyLines.slice(0, 3).map((l, idx) => ({
+              id: `N${idx + 2}`,
+              label: sanitizeUnicode(l, 48),
+              shape: "process" as const
+            }))),
+            { id: "N_END", label: `${video.channelTitle} Takeaways`, shape: "end" }
+          ];
+    const graphEdges: AiDiagramEdge[] = graphNodes.slice(0, -1).map((n, idx) => ({
+      from: n.id,
+      to: graphNodes[idx + 1].id
+    }));
+    diagram = {
+      title: `Flow Overview: ${sanitizeUnicode(video.title, 48)}`,
+      diagramType: "flowchart",
+      direction: "TD",
+      mermaid: buildMermaidFromGraph(graphNodes, graphEdges, "TD"),
+      nodes: graphNodes,
+      edges: graphEdges
+    };
+  }
 
   const sections: AiStructuredSection[] = [];
   if (bodyLines.length > 0) {
@@ -845,6 +1216,7 @@ function buildDeterministicVideoFallback(params: {
   const structuredAnswer: AiStructuredAnswer = {
     directAnswer: `"${video.title}" by ${video.channelTitle} (${durationLabel}, ${viewsLabel}). Instant structured summary prepared from official YouTube metadata and viewer comments.`,
     sourceLabel: "Instant Metadata & Comments Fallback",
+    ...(diagram ? { diagram } : {}),
     sections:
       sections.length > 0
         ? sections
@@ -1263,13 +1635,41 @@ Include 4 or 5 questions, each with exactly 4 distinct options and valid 0-3 cor
   }
 
   const q = sanitizeUnicode((question || "").trim(), 500) || "Summarize every key topic covered in this video.";
+  const wantsDiagram = isDiagramRequest(q);
+
+  const diagramSchemaBlock = wantsDiagram
+    ? `  "diagram": {
+    "title": "Concise diagram title",
+    "diagramType": "flowchart" | "sequence" | "architecture" | "timeline" | "mindmap",
+    "direction": "TD" | "LR",
+    "mermaid": "flowchart TD\\n  N1([\\"Start Step\\"]) --> N2[\\"Core Process\\"]\\n  N2 --> N3{\\"Check Condition?\\"}\\n  N3 -->|\\"Yes\\"| N4[\\"Outcome\\"]",
+    "nodes": [
+      { "id": "N1", "label": "Start Step", "shape": "start"${metadataSafe ? "" : ', "time": "00:05"'} },
+      { "id": "N2", "label": "Core Process", "shape": "process"${metadataSafe ? "" : ', "time": "00:30"'} }
+    ],
+    "edges": [
+      { "from": "N1", "to": "N2", "label": "optional step label" }
+    ]
+  },
+`
+    : "";
+
+  const diagramRulesBlock = wantsDiagram
+    ? `
+DIAGRAM RULES (CRITICAL — USER REQUESTED A VISUAL DIAGRAM):
+- You MUST include the "diagram" object populated with clean, valid Mermaid syntax AND matching "nodes" + "edges" arrays (4 to 9 nodes).
+- Use simple alphanumeric node IDs only (N1, N2, N3...) — NO spaces in IDs.
+- ALWAYS quote every node label in Mermaid using double quotes: N1["Step Label"], D1{"Condition?"}, S1(["Start"]), and edge labels: N1 -->|"Label"| N2.
+- NEVER include raw HTML tags (<br>, <b>) or double quotes inside labels (use single quotes if needed).`
+    : "";
+
   if (metadataSafe) {
     return `${langNote}
 Answer the user's question strictly from the official YouTube description and top comments above. Do not fabricate timestamps or unseen screen contents.
 Return ONLY valid JSON (no markdown code fences around the JSON) with this exact shape:
 {
   "directAnswer": "1-2 clear sentences directly answering the user's question from the description/comments.",
-  "sections": [
+${diagramSchemaBlock}  "sections": [
     {
       "title": "Short Topic Heading (2-5 words)",
       "points": [
@@ -1281,7 +1681,7 @@ Return ONLY valid JSON (no markdown code fences around the JSON) with this exact
   "notMentioned": "Mention clearly what could not be checked without direct video playback.",
   "followUps": ["Concise follow-up question 1", "Concise follow-up question 2"]
 }
-Only include a "time" string (MM:SS) on a point or inside citedMoments if that timestamp literally appears in the description or comments.
+Only include a "time" string (MM:SS) on a point, node, or inside citedMoments if that timestamp literally appears in the description or comments.${diagramRulesBlock}
 
 User Question: ${q}`;
   }
@@ -1291,7 +1691,7 @@ You are acting as a strict NotebookLM-style assistant grounded ONLY in this YouT
 Return ONLY valid JSON (no prose outside the JSON object) with this exact shape:
 {
   "directAnswer": "1-2 concise sentences directly answering the user's question clearly.",
-  "sections": [
+${diagramSchemaBlock}  "sections": [
     {
       "title": "Short scannable section heading (2-5 words)",
       "time": "00:15",
@@ -1318,7 +1718,7 @@ Return ONLY valid JSON (no prose outside the JSON object) with this exact shape:
 Rules:
 1. Never put raw markdown stars (* or **) inside text values.
 2. Include 1 to 4 focused sections and 2 to 5 citedMoments with exact MM:SS timestamps verified from the video.
-3. If the question asks for something not covered in the video, state that in "directAnswer" and "notMentioned" rather than guessing.
+3. If the question asks for something not covered in the video, state that in "directAnswer" and "notMentioned" rather than guessing.${diagramRulesBlock}
 
 User Question: ${q}`;
 }

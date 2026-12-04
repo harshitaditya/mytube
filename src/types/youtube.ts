@@ -152,9 +152,33 @@ export interface AiCitedMoment {
   label: string;
 }
 
+export interface AiDiagramNode {
+  id: string;
+  label: string;
+  shape?: "start" | "process" | "decision" | "end";
+  time?: string;
+  seconds?: number;
+}
+
+export interface AiDiagramEdge {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+export interface AiDiagramData {
+  title: string;
+  diagramType: "flowchart" | "sequence" | "architecture" | "timeline" | "mindmap";
+  direction?: "TD" | "LR";
+  mermaid: string;
+  nodes?: AiDiagramNode[];
+  edges?: AiDiagramEdge[];
+}
+
 export interface AiStructuredAnswer {
   directAnswer: string;
   sourceLabel?: string;
+  diagram?: AiDiagramData;
   sections: AiStructuredSection[];
   citedMoments: AiCitedMoment[];
   notMentioned?: string;
