@@ -23,16 +23,18 @@ const VIDEO_MODEL_CHAIN = [
   "gemini-3.5-flash-lite",
   "gemini-3.5-flash",
   "gemini-3-flash-preview",
-  "gemini-3.6-flash"
+  "gemini-3.6-flash",
+  "gemini-3.7-flash",
+  "gemini-3.8-flash"
 ] as const;
 
 const TEXT_MODEL_CHAIN = [
   "gemini-3.5-flash-lite",
-  "gemini-3.5-flash",
   "gemini-3-flash-preview",
   "gemini-3.6-flash",
   "gemini-3.7-flash",
-  "gemini-3.8-flash"
+  "gemini-3.8-flash",
+  "gemini-3.5-flash"
 ] as const;
 
 const AGENTIC_MODELS = new Set<string>([
@@ -500,7 +502,7 @@ function buildDeterministicDiscoverFallback(params: {
 async function callTextWithFallback(
   keys: string[],
   prompt: string,
-  timeoutMs = 20000
+  timeoutMs = 12000
 ): Promise<{ text: string; modelUsed: string; interactionId?: string } | null> {
   for (let keyIdx = 0; keyIdx < keys.length; keyIdx++) {
     const ai = createGeminiClient(keys[keyIdx], timeoutMs);
@@ -588,6 +590,7 @@ async function callWithVideoFallback(params: {
   videoId: string;
   mode: AiAnalyzeMode;
   prompt: string;
+  metadataSafePrompt?: string;
   previousInteractionId?: string;
   preferredModel?: string;
   history?: NotebookChatHistoryItem[];
@@ -598,7 +601,16 @@ async function callWithVideoFallback(params: {
   fromMetadataFallback: boolean;
   grounding: VideoGroundingPackage;
 }> {
-  const { keys, videoId, mode, prompt, previousInteractionId, preferredModel, history } = params;
+  const {
+    keys,
+    videoId,
+    mode,
+    prompt,
+    metadataSafePrompt,
+    previousInteractionId,
+    preferredModel,
+    history
+  } = params;
   const videoUri = `https://www.youtube.com/watch?v=${videoId}`;
 
   // Fetch grounding (video details + top comments) concurrently — fast & cached
@@ -714,14 +726,19 @@ async function callWithVideoFallback(params: {
     }
   }
 
-  // Fallback to grounded YouTube metadata + comments via text models
+  // Fallback to grounded YouTube metadata + comments via text models WITHOUT inventing timestamps
   if (grounding.video) {
-    const metaTaskPrompt = `Note: Direct video stream was unavailable, so answer strictly using the official YouTube metadata and comments provided above (do not invent unseen video details).\n\n${fullTextPrompt}`;
-    const textRes = await callTextWithFallback(keys, metaTaskPrompt, 20000);
+    const safePrompt = buildConversationReplayPrompt(
+      metadataSafePrompt || prompt,
+      grounding.groundingBlock,
+      history
+    );
+    const metaTaskPrompt = `IMPORTANT: Direct video playback was temporarily unavailable, so you CANNOT see or hear the video frames directly. Answer strictly using ONLY the Official Video Metadata and Top Comments provided below. NEVER invent unseen details or guess timestamps — only mention a timestamp if it literally appears in the Description or Comments.\n\n${safePrompt}`;
+    const textRes = await callTextWithFallback(keys, metaTaskPrompt, 12000);
     if (textRes) {
       return {
         text: textRes.text,
-        interactionId: textRes.interactionId,
+        interactionId: undefined,
         modelUsed: textRes.modelUsed,
         fromMetadataFallback: true,
         grounding
@@ -732,7 +749,12 @@ async function callWithVideoFallback(params: {
   return { fromMetadataFallback: true, grounding };
 }
 
-function buildAnalyzePrompt(mode: AiAnalyzeMode, langNote: string, question?: string): string {
+function buildAnalyzePrompt(
+  mode: AiAnalyzeMode,
+  langNote: string,
+  question?: string,
+  metadataSafe = false
+): string {
   if (mode === "summary") {
     return `${langNote}
 Analyze this YouTube video and return ONLY valid JSON with this exact shape:
@@ -794,7 +816,14 @@ Create a short multiple-choice comprehension quiz based on this YouTube video. R
 Include 4 or 5 questions, each with exactly 4 distinct options and valid 0-3 correctIndex.`;
   }
 
-  const q = question?.trim() || "Summarize every key topic covered in this video with timestamps.";
+  const q = question?.trim() || "Summarize every key topic covered in this video.";
+  if (metadataSafe) {
+    return `${langNote}
+Answer the user's question strictly from the official YouTube description and top comments above. Do not fabricate timestamps or unseen screen contents; if a detail is absent from the metadata/comments, state clearly that direct video inspection is needed for that exact part.
+
+User Question: ${q}`;
+  }
+
   return `${langNote}
 You are acting as a strict NotebookLM-style assistant grounded ONLY in this YouTube video (its spoken audio, on-screen slides/text/code/visuals, official description, and pinned/top comments provided).
 Rules:
@@ -845,13 +874,19 @@ export async function analyzeYouTubeVideo(params: {
     if (hit) return hit;
   }
 
-  const prompt = buildAnalyzePrompt(params.mode, langNote, params.question);
+  const prompt = buildAnalyzePrompt(params.mode, langNote, params.question, false);
+  const metadataSafePrompt =
+    params.mode === "ask"
+      ? buildAnalyzePrompt(params.mode, langNote, params.question, true)
+      : undefined;
+
   const { text, interactionId, modelUsed, fromMetadataFallback, grounding } =
     await callWithVideoFallback({
       keys,
       videoId: params.videoId,
       mode: params.mode,
       prompt,
+      metadataSafePrompt,
       previousInteractionId: params.previousInteractionId,
       preferredModel: params.modelUsed,
       history: params.history
@@ -877,10 +912,10 @@ export async function analyzeYouTubeVideo(params: {
   if (params.mode === "ask") {
     return {
       answer: fromMetadataFallback
-        ? `${text}\n\n(Note: Based on video description & comments because direct video stream analysis was unavailable.)`
+        ? `${text}\n\n(Note: Based on video description & comments because direct video stream analysis was temporarily unavailable.)`
         : text,
-      interactionId,
-      modelUsed,
+      interactionId: fromMetadataFallback ? undefined : interactionId,
+      modelUsed: fromMetadataFallback ? undefined : modelUsed,
       fromMetadataFallback
     };
   }
@@ -1050,7 +1085,7 @@ Return ONLY valid JSON:
   "reason": "short 1-sentence explanation of the search strategy"
 }`;
 
-  const textRes = await callTextWithFallback(keys, instruction, 18000);
+  const textRes = await callTextWithFallback(keys, instruction, 12000);
   if (!textRes?.text) {
     return buildDeterministicDiscoverFallback({
       prompt: cleanPrompt,
