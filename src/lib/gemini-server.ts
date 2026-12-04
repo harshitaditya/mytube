@@ -1,6 +1,6 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { formatCompactNumber, formatDuration } from "@/lib/format";
-import { hydrateVideosByIds, resolveApiKey } from "@/lib/youtube-server";
+import { fetchVideoTopComments, hydrateVideosByIds, resolveApiKey } from "@/lib/youtube-server";
 import type {
   AiChapter,
   AiNoteSection,
@@ -13,6 +13,11 @@ import type {
 
 export type AiAnalyzeMode = "summary" | "verdict" | "ask" | "notes" | "quiz";
 export type AiLanguage = "english" | "hinglish" | "hindi";
+
+export interface NotebookChatHistoryItem {
+  role: "user" | "assistant";
+  content: string;
+}
 
 const VIDEO_MODEL_CHAIN = [
   "gemini-3.5-flash-lite",
@@ -29,6 +34,12 @@ const TEXT_MODEL_CHAIN = [
   "gemini-3.7-flash",
   "gemini-3.8-flash"
 ] as const;
+
+const AGENTIC_MODELS = new Set<string>([
+  "gemini-3.5-flash-lite",
+  "gemini-3.6-flash",
+  "gemini-3.8-flash"
+]);
 
 const aiCache = new Map<string, { expiresAt: number; data: unknown }>();
 const modelCooldownUntil = new Map<string, number>();
@@ -119,7 +130,6 @@ function markModelCooldownIfQuota(keyIndex: number, model: string, message: stri
   const isUnavailable = message.includes("404") || message.includes("NOT_FOUND");
   if (!isQuota && !isUnavailable) return;
 
-  // Skip exhausted or unavailable model for 30 minutes (daily caps reset asynchronously)
   const ttlMs = 30 * 60 * 1000;
   modelCooldownUntil.set(cooldownKey(keyIndex, model), Date.now() + ttlMs);
 }
@@ -143,6 +153,7 @@ function setAiCached(key: string, data: unknown, ttlSeconds = 3600): void {
 }
 
 function extractInteractionText(res: {
+  id?: string;
   output_text?: string;
   outputs?: Array<{ type?: string; text?: string }>;
 }): string {
@@ -218,8 +229,53 @@ function extractCleanDescriptionLines(description: string): string[] {
     .slice(0, 6);
 }
 
+interface VideoGroundingPackage {
+  video?: VideoItem;
+  comments: string[];
+  groundingBlock: string;
+}
+
+async function fetchVideoGroundingPackage(videoId: string): Promise<VideoGroundingPackage> {
+  try {
+    const ytKey = resolveApiKey();
+    const [videosRes, commentsRes] = await Promise.allSettled([
+      withTimeout(hydrateVideosByIds([videoId], ytKey), 8000, "hydrateVideosByIds"),
+      withTimeout(fetchVideoTopComments(videoId, ytKey, 10), 5000, "fetchVideoTopComments")
+    ]);
+
+    const video = videosRes.status === "fulfilled" ? videosRes.value[0] : undefined;
+    const comments = commentsRes.status === "fulfilled" ? commentsRes.value : [];
+
+    if (!video) {
+      return { video: undefined, comments, groundingBlock: "" };
+    }
+
+    const durationLabel = formatDuration(video.durationSeconds) || "Unknown";
+    const viewsLabel =
+      video.viewCount !== undefined ? `${formatCompactNumber(video.viewCount)} views` : "Unknown";
+    const desc = (video.description || "").slice(0, 2000).trim();
+    const commentsBlock =
+      comments.length > 0
+        ? `\nTop Creator & Viewer Comments:\n${comments.join("\n").slice(0, 1500)}`
+        : "";
+
+    const groundingBlock = `Official Video Metadata:
+Title: ${video.title}
+Channel: ${video.channelTitle}
+Duration: ${durationLabel} | Views: ${viewsLabel}
+Description:
+${desc || "(No description provided)"}${commentsBlock}`;
+
+    return { video, comments, groundingBlock };
+  } catch (err) {
+    console.error("[gemini] grounding package failed:", describeError(err));
+    return { video: undefined, comments: [], groundingBlock: "" };
+  }
+}
+
 function buildDeterministicVideoFallback(params: {
   video: VideoItem;
+  comments: string[];
   mode: AiAnalyzeMode;
   question?: string;
 }): {
@@ -233,7 +289,7 @@ function buildDeterministicVideoFallback(params: {
   fromMetadataFallback: boolean;
   quotaFallback: boolean;
 } {
-  const { video, mode, question } = params;
+  const { video, comments, mode, question } = params;
   const chapters = extractChaptersFromDescription(video.description || "");
   const cleanLines = extractCleanDescriptionLines(video.description || "");
   const durationLabel = formatDuration(video.durationSeconds) || "Unknown duration";
@@ -269,9 +325,10 @@ function buildDeterministicVideoFallback(params: {
         deliversOnTitle: `Published by ${video.channelTitle} (${viewsLabel}, ${durationLabel}) covering "${video.title}".`,
         pacingNote:
           chapters.length > 0
-            ? `Video has ${chapters.length} timestamped sections starting at ${chapters[0].time} (${chapters[0].label}).`
+            ? `Video has ${chapters.length} timestamped sections starting at [${chapters[0].time}] (${chapters[0].label}).`
             : `Total runtime is ${durationLabel}; check the description or scrub to the main topic.`,
-        bestFor: "Viewers looking for insights from this creator; generated from video metadata because Gemini Free Tier daily quota is currently paused."
+        bestFor:
+          "Viewers looking for insights from this creator; generated from video metadata because Gemini Free Tier daily quota is currently paused."
       },
       fromMetadataFallback: true,
       quotaFallback: true
@@ -285,7 +342,7 @@ function buildDeterministicVideoFallback(params: {
             time: ch.time,
             seconds: ch.seconds,
             heading: ch.label,
-            bullets: [`Covers "${ch.label}" starting at ${ch.time}.`]
+            bullets: [`Covers "${ch.label}" starting at [${ch.time}].`]
           }))
         : [
             {
@@ -335,7 +392,7 @@ function buildDeterministicVideoFallback(params: {
                 "Unlisted bonus clip"
               ],
               correctIndex: 0,
-              explanation: `The creator chapter marker at ${firstChapter.time} covers "${firstChapter.label}".`,
+              explanation: `The creator chapter marker at [${firstChapter.time}] covers "${firstChapter.label}".`,
               time: firstChapter.time,
               seconds: firstChapter.seconds
             }
@@ -347,7 +404,7 @@ function buildDeterministicVideoFallback(params: {
               question: `Around what timestamp does "${secondChapter.label}" appear?`,
               options: [secondChapter.time, "99:59", "00:01", "88:00"],
               correctIndex: 0,
-              explanation: `Jump to ${secondChapter.time} to review "${secondChapter.label}".`,
+              explanation: `Jump to [${secondChapter.time}] to review "${secondChapter.label}".`,
               time: secondChapter.time,
               seconds: secondChapter.seconds
             }
@@ -374,22 +431,35 @@ function buildDeterministicVideoFallback(params: {
     };
   }
 
-  const q = (question || "").toLowerCase();
-  const matchedLine =
-    cleanLines.find((line) =>
-      q
-        .split(/\s+/)
-        .filter((w) => w.length > 3)
-        .some((w) => line.toLowerCase().includes(w))
-    ) || cleanLines[0];
+  const words = (question || "")
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length > 3);
+
+  const matchedDesc = cleanLines.filter((line) =>
+    words.some((w) => line.toLowerCase().includes(w))
+  );
+  const matchedComments = comments.filter((c) =>
+    words.some((w) => c.toLowerCase().includes(w))
+  );
+
+  const bodyLines =
+    matchedDesc.length > 0
+      ? matchedDesc.slice(0, 3)
+      : cleanLines.slice(0, 2);
+
+  const commentNote =
+    matchedComments.length > 0
+      ? `\n\nRelevant comments:\n${matchedComments.slice(0, 2).map((c) => `• ${c}`).join("\n")}`
+      : "";
 
   const chapterSummary =
     chapters.length > 0
-      ? `\n\nChapters found:\n${chapters.map((c) => `• [${c.time}] ${c.label}`).join("\n")}`
+      ? `\n\nChapters:\n${chapters.map((c) => `• [${c.time}] ${c.label}`).join("\n")}`
       : "";
 
   return {
-    answer: `Based on official details for "${video.title}" by ${video.channelTitle} (${durationLabel}):\n${matchedLine || "No detailed transcript lines were available in the description."}${chapterSummary}\n\n(Note: Live Gemini video quota reached today's Free Tier cap, so this instant reply used official YouTube metadata.)`,
+    answer: `Based on official details for "${video.title}" by ${video.channelTitle} (${durationLabel}):\n${bodyLines.join("\n") || "No detailed transcript lines were available in the description."}${commentNote}${chapterSummary}\n\n(Note: Live Gemini video quota reached today's Free Tier cap, so this instant reply used official YouTube metadata & comments.)`,
     fromMetadataFallback: true,
     quotaFallback: true
   };
@@ -431,7 +501,7 @@ async function callTextWithFallback(
   keys: string[],
   prompt: string,
   timeoutMs = 20000
-): Promise<string | null> {
+): Promise<{ text: string; modelUsed: string; interactionId?: string } | null> {
   for (let keyIdx = 0; keyIdx < keys.length; keyIdx++) {
     const ai = createGeminiClient(keys[keyIdx], timeoutMs);
     for (const model of TEXT_MODEL_CHAIN) {
@@ -452,11 +522,12 @@ async function callTextWithFallback(
           timeoutMs + 500,
           `interactions.create(${model})`
         )) as {
+          id?: string;
           output_text?: string;
           outputs?: Array<{ type?: string; text?: string }>;
         };
         const text = extractInteractionText(interaction);
-        if (text) return text;
+        if (text) return { text, modelUsed: model, interactionId: interaction.id };
       } catch (err) {
         const msg = describeError(err);
         markModelCooldownIfQuota(keyIdx, model, msg);
@@ -482,7 +553,7 @@ async function callTextWithFallback(
               `generateContent(${model})`
             );
             const text = res.text?.trim() ?? "";
-            if (text) return text;
+            if (text) return { text, modelUsed: model };
           } catch (gcErr) {
             const gcMsg = describeError(gcErr);
             markModelCooldownIfQuota(keyIdx, model, gcMsg);
@@ -495,37 +566,122 @@ async function callTextWithFallback(
   return null;
 }
 
-async function callWithVideoFallback(
-  keys: string[],
-  videoId: string,
-  prompt: string
-): Promise<{
+function buildConversationReplayPrompt(
+  prompt: string,
+  groundingBlock: string,
+  history?: NotebookChatHistoryItem[]
+): string {
+  const recentHistory = (history ?? []).slice(-6);
+  const historySection =
+    recentHistory.length > 0
+      ? `\nPrevious Conversation Turns:\n${recentHistory
+          .map((t) => `${t.role === "user" ? "User" : "Copilot"}: ${t.content.slice(0, 700)}`)
+          .join("\n")}\n`
+      : "";
+
+  const metaSection = groundingBlock ? `\n${groundingBlock}\n` : "";
+  return `${metaSection}${historySection}\n${prompt}`;
+}
+
+async function callWithVideoFallback(params: {
+  keys: string[];
+  videoId: string;
+  mode: AiAnalyzeMode;
+  prompt: string;
+  previousInteractionId?: string;
+  preferredModel?: string;
+  history?: NotebookChatHistoryItem[];
+}): Promise<{
   text?: string;
+  interactionId?: string;
+  modelUsed?: string;
   fromMetadataFallback: boolean;
-  video?: VideoItem;
+  grounding: VideoGroundingPackage;
 }> {
+  const { keys, videoId, mode, prompt, previousInteractionId, preferredModel, history } = params;
   const videoUri = `https://www.youtube.com/watch?v=${videoId}`;
 
-  // 1. Try video understanding across keys + active models, skipping 429 cooldown entries
+  // Fetch grounding (video details + top comments) concurrently — fast & cached
+  const grounding = await fetchVideoGroundingPackage(videoId);
+  const durationSeconds = grounding.video?.durationSeconds ?? 0;
+
+  // Step 0: Stateful NotebookLM continuation using previous_interaction_id on same model (zero video re-scan!)
+  if (mode === "ask" && previousInteractionId && preferredModel) {
+    for (let keyIdx = 0; keyIdx < keys.length; keyIdx++) {
+      if (isCoolingDown(keyIdx, preferredModel)) continue;
+      const ai = createGeminiClient(keys[keyIdx], 24000);
+      try {
+        const followUp = (await withTimeout(
+          ai.interactions.create(
+            {
+              model: preferredModel,
+              input: prompt,
+              previous_interaction_id: previousInteractionId,
+              generation_config: {
+                thinking_level: "low"
+              }
+            },
+            { timeout: 22000, maxRetries: 0 }
+          ),
+          22500,
+          `interactions.create(${preferredModel}, continuation)`
+        )) as {
+          id?: string;
+          output_text?: string;
+          outputs?: Array<{ type?: string; text?: string }>;
+        };
+        const text = extractInteractionText(followUp);
+        if (text) {
+          return {
+            text,
+            interactionId: followUp.id,
+            modelUsed: preferredModel,
+            fromMetadataFallback: false,
+            grounding
+          };
+        }
+      } catch (err) {
+        const msg = describeError(err);
+        markModelCooldownIfQuota(keyIdx, preferredModel, msg);
+        console.error(`[gemini] continuation key#${keyIdx + 1} (${preferredModel}) failed:`, msg);
+      }
+    }
+  }
+
+  // Adaptive token-safe video strategy:
+  // - Short clips (<5 min): fast static low/medium res (no agentic loop latency)
+  // - Long videos (>=5 min or unknown): agentic mode (up to 88% fewer tokens), allowing dynamic detail on Ask
+  const isShortClip = durationSeconds > 0 && durationSeconds < 300;
+  const fullTextPrompt = buildConversationReplayPrompt(prompt, grounding.groundingBlock, history);
+
   for (let keyIdx = 0; keyIdx < keys.length; keyIdx++) {
     const ai = createGeminiClient(keys[keyIdx], 28000);
     for (const model of VIDEO_MODEL_CHAIN) {
       if (isCoolingDown(keyIdx, model)) continue;
 
       try {
-        const useAgentic = model === "gemini-3.5-flash-lite" || model === "gemini-3.6-flash";
+        const useAgentic = !isShortClip && AGENTIC_MODELS.has(model);
+        const resolution = isShortClip
+          ? mode === "ask"
+            ? ("medium" as const)
+            : ("low" as const)
+          : useAgentic && mode === "ask"
+            ? undefined
+            : ("low" as const);
+
+        // Place video input BEFORE text prompt per Gemini video-understanding guidelines
         const interaction = (await withTimeout(
           ai.interactions.create(
             {
               model,
               input: [
-                { type: "text", text: prompt },
                 {
                   type: "video",
                   uri: videoUri,
-                  resolution: "low",
+                  ...(resolution ? { resolution } : {}),
                   ...(useAgentic ? { processing: "agentic" as const } : {})
-                }
+                },
+                { type: "text", text: fullTextPrompt }
               ],
               generation_config: {
                 thinking_level: "low"
@@ -536,11 +692,20 @@ async function callWithVideoFallback(
           26500,
           `interactions.create(${model}, video)`
         )) as {
+          id?: string;
           output_text?: string;
           outputs?: Array<{ type?: string; text?: string }>;
         };
         const text = extractInteractionText(interaction);
-        if (text) return { text, fromMetadataFallback: false };
+        if (text) {
+          return {
+            text,
+            interactionId: interaction.id,
+            modelUsed: model,
+            fromMetadataFallback: false,
+            grounding
+          };
+        }
       } catch (err) {
         const msg = describeError(err);
         markModelCooldownIfQuota(keyIdx, model, msg);
@@ -549,38 +714,22 @@ async function callWithVideoFallback(
     }
   }
 
-  // 2. Hydrate YouTube metadata and try AI text fallback (or return video for deterministic fallback)
-  let hydratedVideo: VideoItem | undefined;
-  try {
-    const ytKey = resolveApiKey();
-    const [video] = await withTimeout(
-      hydrateVideosByIds([videoId], ytKey),
-      8000,
-      "hydrateVideosByIds"
-    );
-    hydratedVideo = video;
-  } catch (err) {
-    console.error("[gemini] hydrateVideosByIds failed:", describeError(err));
-  }
-
-  if (hydratedVideo) {
-    const metaPrompt = `Note: Direct video stream was unavailable, so answer strictly using this official YouTube metadata (do not invent unseen details).
-Title: ${hydratedVideo.title}
-Channel: ${hydratedVideo.channelTitle}
-Duration: ${formatDuration(hydratedVideo.durationSeconds) || "Unknown"}
-Description:
-${hydratedVideo.description.slice(0, 1800)}
-
-Task:
-${prompt}`;
-
-    const text = await callTextWithFallback(keys, metaPrompt, 20000);
-    if (text) {
-      return { text, fromMetadataFallback: true, video: hydratedVideo };
+  // Fallback to grounded YouTube metadata + comments via text models
+  if (grounding.video) {
+    const metaTaskPrompt = `Note: Direct video stream was unavailable, so answer strictly using the official YouTube metadata and comments provided above (do not invent unseen video details).\n\n${fullTextPrompt}`;
+    const textRes = await callTextWithFallback(keys, metaTaskPrompt, 20000);
+    if (textRes) {
+      return {
+        text: textRes.text,
+        interactionId: textRes.interactionId,
+        modelUsed: textRes.modelUsed,
+        fromMetadataFallback: true,
+        grounding
+      };
     }
   }
 
-  return { fromMetadataFallback: true, video: hydratedVideo };
+  return { fromMetadataFallback: true, grounding };
 }
 
 function buildAnalyzePrompt(mode: AiAnalyzeMode, langNote: string, question?: string): string {
@@ -645,10 +794,15 @@ Create a short multiple-choice comprehension quiz based on this YouTube video. R
 Include 4 or 5 questions, each with exactly 4 distinct options and valid 0-3 correctIndex.`;
   }
 
-  const q = question?.trim() || "What is the main point of this video?";
+  const q = question?.trim() || "Summarize every key topic covered in this video with timestamps.";
   return `${langNote}
-Answer this specific question about the YouTube video concisely and accurately (include timestamps like [02:15] when helpful):
-Question: ${q}`;
+You are acting as a strict NotebookLM-style assistant grounded ONLY in this YouTube video (its spoken audio, on-screen slides/text/code/visuals, official description, and pinned/top comments provided).
+Rules:
+1. Answer the user's question thoroughly and accurately from the video sources.
+2. Always include clickable inline timestamps like [02:15] whenever citing a moment, step, quote, or screen detail.
+3. If the requested information is NOT mentioned or shown anywhere in the video, description, or comments, explicitly state that it is not covered in this video rather than guessing.
+
+User Question: ${q}`;
 }
 
 export async function analyzeYouTubeVideo(params: {
@@ -656,6 +810,9 @@ export async function analyzeYouTubeVideo(params: {
   mode: AiAnalyzeMode;
   language?: AiLanguage;
   question?: string;
+  previousInteractionId?: string;
+  modelUsed?: string;
+  history?: NotebookChatHistoryItem[];
 }): Promise<{
   summary?: string;
   takeaways?: string[];
@@ -664,6 +821,8 @@ export async function analyzeYouTubeVideo(params: {
   answer?: string;
   notes?: AiStudyNotes;
   quiz?: AiQuizData;
+  interactionId?: string;
+  modelUsed?: string;
   fromMetadataFallback?: boolean;
   quotaFallback?: boolean;
 }> {
@@ -687,17 +846,23 @@ export async function analyzeYouTubeVideo(params: {
   }
 
   const prompt = buildAnalyzePrompt(params.mode, langNote, params.question);
-  const { text, fromMetadataFallback, video } = await callWithVideoFallback(
-    keys,
-    params.videoId,
-    prompt
-  );
+  const { text, interactionId, modelUsed, fromMetadataFallback, grounding } =
+    await callWithVideoFallback({
+      keys,
+      videoId: params.videoId,
+      mode: params.mode,
+      prompt,
+      previousInteractionId: params.previousInteractionId,
+      preferredModel: params.modelUsed,
+      history: params.history
+    });
 
   // Zero-error deterministic fallback if all Gemini quotas/models are exhausted
   if (!text) {
-    if (video) {
+    if (grounding.video) {
       return buildDeterministicVideoFallback({
-        video,
+        video: grounding.video,
+        comments: grounding.comments,
         mode: params.mode,
         question: params.question
       });
@@ -712,8 +877,10 @@ export async function analyzeYouTubeVideo(params: {
   if (params.mode === "ask") {
     return {
       answer: fromMetadataFallback
-        ? `${text}\n\n(Note: Based on video title/description because direct video stream analysis was unavailable.)`
+        ? `${text}\n\n(Note: Based on video description & comments because direct video stream analysis was unavailable.)`
         : text,
+      interactionId,
+      modelUsed,
       fromMetadataFallback
     };
   }
@@ -769,7 +936,7 @@ export async function analyzeYouTubeVideo(params: {
       : [];
 
     const notes: AiStudyNotes = {
-      title: parsed?.title || video?.title || "Video Study Notes",
+      title: parsed?.title || grounding.video?.title || "Video Study Notes",
       overview: parsed?.overview || text,
       keyConcepts: Array.isArray(parsed?.keyConcepts) ? parsed.keyConcepts.map(String) : [],
       sections,
@@ -883,8 +1050,8 @@ Return ONLY valid JSON:
   "reason": "short 1-sentence explanation of the search strategy"
 }`;
 
-  const raw = await callTextWithFallback(keys, instruction, 18000);
-  if (!raw) {
+  const textRes = await callTextWithFallback(keys, instruction, 18000);
+  if (!textRes?.text) {
     return buildDeterministicDiscoverFallback({
       prompt: cleanPrompt,
       currentCountry: params.currentCountry
@@ -897,7 +1064,7 @@ Return ONLY valid JSON:
     duration?: "any" | "short" | "medium" | "long";
     liveOnly?: boolean;
     reason?: string;
-  }>(raw);
+  }>(textRes.text);
 
   const result = {
     searchQuery: parsed?.searchQuery?.trim() || cleanPrompt,

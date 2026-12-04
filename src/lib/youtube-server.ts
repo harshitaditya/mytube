@@ -251,6 +251,61 @@ export async function hydrateVideosByIds(ids: string[], apiKey: string): Promise
   return attachChannelAvatars(ordered, apiKey);
 }
 
+export async function fetchVideoTopComments(
+  videoId: string,
+  apiKey: string,
+  maxResults = 10
+): Promise<string[]> {
+  if (!videoId) return [];
+  const cacheKey = `comments:${videoId}:${maxResults}`;
+  const cached = getCached<string[]>(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const data = await fetchYouTube<{
+      items?: Array<{
+        snippet?: {
+          topLevelComment?: {
+            snippet?: {
+              authorDisplayName?: string;
+              textDisplay?: string;
+            };
+          };
+        };
+      }>;
+    }>(
+      "commentThreads",
+      {
+        part: "snippet",
+        videoId,
+        order: "relevance",
+        textFormat: "plainText",
+        maxResults: String(maxResults)
+      },
+      apiKey,
+      undefined,
+      1800
+    );
+
+    const comments = (data.items ?? [])
+      .map((item) => {
+        const s = item.snippet?.topLevelComment?.snippet;
+        const text = s?.textDisplay?.replace(/\s+/g, " ").trim() || "";
+        if (!text) return "";
+        const author = s?.authorDisplayName?.trim() || "Viewer";
+        return `${author}: ${text.slice(0, 200)}`;
+      })
+      .filter(Boolean);
+
+    setCached(cacheKey, comments, 1800);
+    return comments;
+  } catch {
+    // Comments may be disabled by uploader or restricted — non-fatal
+    setCached(cacheKey, [], 600);
+    return [];
+  }
+}
+
 function getRecentDaysIso(days: number): string {
   const d = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
   return d.toISOString();

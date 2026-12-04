@@ -3,7 +3,8 @@ import {
   analyzeYouTubeVideo,
   type AiAnalyzeMode,
   type AiLanguage,
-  GeminiApiError
+  GeminiApiError,
+  type NotebookChatHistoryItem
 } from "@/lib/gemini-server";
 
 interface AnalyzeBody {
@@ -11,6 +12,9 @@ interface AnalyzeBody {
   mode?: AiAnalyzeMode;
   language?: AiLanguage;
   question?: string;
+  previousInteractionId?: string;
+  modelUsed?: string;
+  history?: NotebookChatHistoryItem[];
 }
 
 const VALID_MODES = new Set<AiAnalyzeMode>(["summary", "verdict", "ask", "notes", "quiz"]);
@@ -29,11 +33,26 @@ export async function POST(request: NextRequest) {
     const mode: AiAnalyzeMode =
       body.mode && VALID_MODES.has(body.mode) ? body.mode : "summary";
 
+    const history = Array.isArray(body.history)
+      ? body.history
+          .filter(
+            (t): t is NotebookChatHistoryItem =>
+              Boolean(t) &&
+              (t.role === "user" || t.role === "assistant") &&
+              typeof t.content === "string" &&
+              t.content.trim().length > 0
+          )
+          .slice(-8)
+      : undefined;
+
     const result = await analyzeYouTubeVideo({
       videoId,
       mode,
       language: body.language || "english",
-      question: body.question
+      question: body.question,
+      previousInteractionId: body.previousInteractionId?.trim() || undefined,
+      modelUsed: body.modelUsed?.trim() || undefined,
+      history
     });
 
     return NextResponse.json(result);

@@ -130,3 +130,12 @@ export interface AiQuizData {
   quizTitle: string;
   questions: AiQuizQuestion[];
 }
+
+export interface AiChatTurn {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+  fromMetadataFallback?: boolean;
+  quotaFallback?: boolean;
+}
