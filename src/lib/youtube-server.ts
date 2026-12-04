@@ -19,6 +19,31 @@ interface CacheEntry {
 
 const memoryCache = new Map<string, CacheEntry>();
 
+export function sanitizeUnicode(input: string, maxCodePoints?: number): string {
+  let clean = "";
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        clean += input[i] + input[i + 1];
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) {
+      clean += " ";
+      continue;
+    }
+    clean += input[i];
+  }
+  if (maxCodePoints !== undefined) {
+    return Array.from(clean).slice(0, maxCodePoints).join("");
+  }
+  return clean;
+}
+
 export class YouTubeApiError extends Error {
   status: number;
   code: string;
@@ -257,7 +282,7 @@ export async function fetchVideoTopComments(
   maxResults = 10
 ): Promise<string[]> {
   if (!videoId) return [];
-  const cacheKey = `comments:${videoId}:${maxResults}`;
+  const cacheKey = `comments:v2:${videoId}:${maxResults}`;
   const cached = getCached<string[]>(cacheKey);
   if (cached) return cached;
 
@@ -290,10 +315,10 @@ export async function fetchVideoTopComments(
     const comments = (data.items ?? [])
       .map((item) => {
         const s = item.snippet?.topLevelComment?.snippet;
-        const text = s?.textDisplay?.replace(/\s+/g, " ").trim() || "";
+        const text = sanitizeUnicode((s?.textDisplay || "").replace(/\s+/g, " ").trim(), 180);
         if (!text) return "";
-        const author = s?.authorDisplayName?.trim() || "Viewer";
-        return `${author}: ${text.slice(0, 200)}`;
+        const author = sanitizeUnicode((s?.authorDisplayName || "Viewer").trim(), 40);
+        return `${author}: ${text}`;
       })
       .filter(Boolean);
 
